@@ -2,14 +2,14 @@
 #pragma once
 #import "MobileQualitySettings.h"
 
-enum { G3QualityRows=1+(G3EffectCount+1)/2 };
+enum { G3QualityChoices=2, G3QualityRows=G3QualityChoices+(G3EffectCount+1)/2 };
 
 @interface G3LauncherQuality : UIView
 - (void)reset;
 @end
 
 @implementation G3LauncherQuality {
-    G3LauncherChoice *_samples;
+    G3LauncherChoice *_samples, *_shake;
     UISwitch *_switches[G3EffectCount];
     UIButton *_labels[G3EffectCount];
     UIView *_rules[G3QualityRows-1];
@@ -18,6 +18,8 @@ enum { G3QualityRows=1+(G3EffectCount+1)/2 };
     if (!(self=[super initWithFrame:frame])) return nil;
     _samples=[[G3LauncherChoice alloc] initWithName:@"抗锯齿 (MSAA)"];
     [self addSubview:_samples];
+    _shake=[[G3LauncherChoice alloc] initWithName:@"镜头抖动"];
+    [self addSubview:_shake];
     NSString *const names[G3EffectCount]={
         [G3Shadows]=@"动态阴影", [G3SSAO]=@"环境光遮蔽",
         [G3MotionBlur]=@"动态模糊", [G3DepthOfField]=@"景深",
@@ -72,16 +74,33 @@ enum { G3QualityRows=1+(G3EffectCount+1)/2 };
     }
     [_samples show:items[quality.singleSample ? 0 : 1].title
               menu:[UIMenu menuWithTitle:@"抗锯齿 (MSAA)" children:items]];
+    NSMutableArray<UIAction *> *levels=[NSMutableArray array];
+    NSString *selected=nil;
+    for (NSNumber *percent in g3CameraShakeLevels()) {
+        NSString *title=percent.intValue==0 ? @"关闭" : percent.intValue==100 ? @"100%（默认）" :
+                        [NSString stringWithFormat:@"%@%%",percent];
+        UIAction *item=[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setObject:percent forKey:G3CameraShakeKey];
+            [owner reload];
+        }];
+        if (percent.unsignedIntValue==quality.cameraShakePercent) {
+            selected=title;
+            item.state=UIMenuElementStateOn;
+        }
+        [levels addObject:item];
+    }
+    [_shake show:selected menu:[UIMenu menuWithTitle:@"镜头抖动" children:levels]];
     for (unsigned i=0;i<G3EffectCount;++i) _switches[i].on=quality.enabled[i];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat width=self.bounds.size.width,row=self.bounds.size.height/G3QualityRows;
     _samples.frame=CGRectMake(0,0,width,row);
+    _shake.frame=CGRectMake(0,row,width,row);
     CGFloat gap=width*.075,cell=(width-gap)/2;
     for (unsigned i=0;i<G3QualityRows-1;++i) _rules[i].frame=CGRectMake(0,(i+1)*row,width,.5);
     for (unsigned i=0;i<G3EffectCount;++i) {
-        CGFloat x=(i%2)*(cell+gap),y=(1+i/2)*row;
+        CGFloat x=(i%2)*(cell+gap),y=(G3QualityChoices+i/2)*row;
         CGFloat sw=_switches[i].bounds.size.width;
         _switches[i].center=CGPointMake(x+cell-sw/2-4,y+row/2);
         _labels[i].frame=CGRectMake(x,y,MAX(0,cell-sw-9),row);

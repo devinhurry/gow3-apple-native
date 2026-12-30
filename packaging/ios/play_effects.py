@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 
 EXPOSURE_SHA256 = "561f92536a889507af8a706c6ab3fca2a7b85010694311c48a356fdce990a7a1"
+CAMERA_UNIT = "recomp_00001.c"
+CAMERA_SHA256 = "ca670e99a663323cc0bc92a84887bacc7813e33e896ee76da337096cd1aa77a4"
 
 # The gate for each effect is in its guest producer, before PM4 is built.
 # Pin the entire function, including the local exit, not just its address.
@@ -41,6 +43,21 @@ def qualified_body(source, entry, digest, effect):
     if hashlib.sha256(body.encode()).hexdigest() != digest:
         raise ValueError(f"Unqualified {effect} translation")
     return start, end, body
+
+
+def bind_camera_shake(source):
+    # The registration at 0x114320 gives CameraSway and CameraShake separate
+    # owners. At 0x3f563 only the latter's transform is loaded, after both
+    # updates. Leave the effect clocks and the stored guest matrices intact.
+    start, end, body = qualified_body(source, "3f490", CAMERA_SHA256, "CameraShake")
+    loads = "\n".join(
+        f"rc_vset(&vr[{reg}], rc_vld((0x{offset:x}ull + r[0]), 16), 16, 1);"
+        for reg, offset in zip((0, 1, 2, 9), (0x90, 0xa0, 0xb0, 0xc0))
+    )
+    if body.count(loads) != 1:
+        raise ValueError("Missing CameraShake transform")
+    scale = "g3ScaleCameraShake(vr[0].f, vr[1].f, vr[2].f, vr[9].f, g3ActiveQuality.cameraShakePercent);"
+    return source[:start] + body.replace(loads, loads + "\n" + scale) + source[end:]
 
 
 def bind_exposure(source):
@@ -87,7 +104,8 @@ def bind_gate(source, entry, digest, effect, target):
 
 
 def bind_sources(sources, destination):
-    if sorted(p.name for p in sources if p.name in GATES) != sorted(GATES):
+    units = set(GATES) | {CAMERA_UNIT}
+    if sorted(p.name for p in sources if p.name in units) != sorted(units):
         raise ValueError("Missing or duplicate Play effect units")
     destination.mkdir(exist_ok=True)
     # Embed the shared ABI in each affected unit so compile_units includes
@@ -95,11 +113,14 @@ def bind_sources(sources, destination):
     header = Path(__file__).with_name("PlayQuality.h").read_text()
     result = []
     for path in sources:
-        if path.name in GATES:
+        if path.name in units:
             source = path.read_text()
+            if path.name == CAMERA_UNIT:
+                camera = Path(__file__).with_name("CameraShake.h").read_text()
+                source = camera + "\n" + bind_camera_shake(source)
             if path.name == "recomp_0000b.c":
                 source = bind_exposure(source)
-            for gate in GATES[path.name]:
+            for gate in GATES.get(path.name, ()):
                 source = bind_gate(source, *gate)
             path = destination / path.name
             path.write_text(header + "\n" + source)

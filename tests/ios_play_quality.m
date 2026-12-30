@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MobileQualitySettings.h"
+#import "CameraShake.h"
 #import "SingleSampleMSL.h"
 #include <assert.h>
 
@@ -7,6 +8,23 @@ static void settings(void) {
     NSString *suite=NSUUID.UUID.UUIDString;
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
     unsetenv("GOW3_NO_MSAA");
+    unsetenv(G3_CAMERA_SHAKE_KEY);
+    assert(g3LaunchQuality().cameraShakePercent==100 && g3MobileQuality(defaults).cameraShakePercent==100);
+    for (NSNumber *level in g3CameraShakeLevels()) {
+        setenv(G3_CAMERA_SHAKE_KEY,level.stringValue.UTF8String,1);
+        assert(g3LaunchQuality().cameraShakePercent==level.unsignedIntValue);
+        [defaults setObject:level forKey:G3CameraShakeKey];
+        setenv(G3_CAMERA_SHAKE_KEY,"75",1);
+        assert(g3MobileQuality(defaults).cameraShakePercent==level.unsignedIntValue);
+    }
+    for (id bad in @[@NO,@"0",@25.5,@101,@(-25)]) {
+        [defaults setObject:bad forKey:G3CameraShakeKey];
+        assert(g3MobileQuality(defaults).cameraShakePercent==75);
+    }
+    setenv(G3_CAMERA_SHAKE_KEY,"0junk",1);
+    assert(g3LaunchQuality().cameraShakePercent==100);
+    unsetenv(G3_CAMERA_SHAKE_KEY);
+    [defaults setInteger:0 forKey:G3CameraShakeKey];
     for (unsigned i=0;i<G3EffectCount;++i) unsetenv(g3EffectKeys[i]);
     assert(g3LaunchQuality().singleSample && g3MobileQuality(defaults).singleSample);
     [defaults setInteger:540 forKey:@"G3ScenePreset"];
@@ -47,6 +65,7 @@ static void settings(void) {
     [defaults setBool:NO forKey:@(g3EffectKeys[G3Shadows])];
     [defaults setBool:NO forKey:@(g3EffectKeys[G3ReduceTextures])];
     g3ResetMobileQuality(defaults);
+    assert(g3MobileQuality(defaults).cameraShakePercent==100);
     assert(g3MobileQuality(defaults).singleSample);
     unsetenv("GOW3_NO_MSAA");
     assert(g3LaunchQuality().singleSample && g3MobileQuality(defaults).singleSample);
@@ -54,6 +73,27 @@ static void settings(void) {
         assert(g3MobileQuality(defaults).enabled[i]==(i==G3Shadows || i==G3SSAO || i==G3ReduceTextures));
     assert([defaults integerForKey:@"G3ScenePreset"]==540);
     [defaults removePersistentDomainForName:suite];
+}
+
+static void shake(void) {
+    // 90 degrees about Z and a translation. Upper register lanes are unrelated.
+    const float original[4][8]={{0,1,0,0,11},{-1,0,0,0,22},{0,0,1,0,33},{4,-8,12,1,44}};
+    for (unsigned percent=0;percent<=100;percent+=25) {
+        float v[4][8];
+        memcpy(v,original,sizeof(v));
+        g3ScaleCameraShake(v[0],v[1],v[2],v[3],percent);
+        if (percent==100) assert(!memcmp(v,original,sizeof(v)));
+        float t=percent/100.f, a=t*M_PI_2;
+        float expected[4][4]={{cosf(a),sinf(a)},{-sinf(a),cosf(a)},{0,0,1},{4*t,-8*t,12*t,1}};
+        for (unsigned i=0;i<4;i++) {
+            for (unsigned j=0;j<4;j++) assert(fabsf(v[i][j]-expected[i][j])<1e-6f);
+            assert(!memcmp(v[i]+4,original[i]+4,4*sizeof(float)));
+        }
+        if (!percent) {
+            g3ScaleCameraShake(v[0],v[1],v[2],v[3],50);
+            for (unsigned i=0;i<4;i++) for (unsigned j=0;j<4;j++) assert(v[i][j]==(i==j));
+        }
+    }
 }
 
 static void focus(void) {
@@ -95,6 +135,7 @@ static void samples(void) {
 int main(void) {
     @autoreleasepool {
         settings();
+        shake();
         focus();
         samples();
     }

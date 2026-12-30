@@ -4,9 +4,19 @@
 #include "PrePlayGraphics.h"
 
 static NSString *const G3SamplesKey=@"G3PrePlaySamples";
+static NSString *const G3CameraShakeKey=@G3_CAMERA_SHAKE_KEY;
+
+static inline NSArray<NSNumber *> *g3CameraShakeLevels(void) {
+    return @[@0,@25,@50,@75,@100];
+}
 
 static inline G3PlayQuality g3MobileQuality(NSUserDefaults *defaults) {
     G3PlayQuality quality=g3LaunchQuality();
+    id shake=[defaults objectForKey:G3CameraShakeKey];
+    if ([shake isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)shake)!=CFBooleanGetTypeID() &&
+        [g3CameraShakeLevels() containsObject:shake])
+        quality.cameraShakePercent=[shake unsignedIntValue];
     id samples=[defaults objectForKey:G3SamplesKey];
     if ([samples isKindOfClass:NSNumber.class] &&
         CFGetTypeID((__bridge CFTypeRef)samples)!=CFBooleanGetTypeID() &&
@@ -22,5 +32,6 @@ static inline G3PlayQuality g3MobileQuality(NSUserDefaults *defaults) {
 
 static inline void g3ResetMobileQuality(NSUserDefaults *defaults) {
     [defaults removeObjectForKey:G3SamplesKey];
+    [defaults removeObjectForKey:G3CameraShakeKey];
     for (unsigned i=0;i<G3EffectCount;++i) [defaults removeObjectForKey:@(g3EffectKeys[i])];
 }

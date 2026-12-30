@@ -4310,9 +4310,9 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     _singleSample=_playQuality.singleSample;
     g3LiveSingleSample(_liveShaders,_singleSample);
     const bool *fx=_playQuality.enabled;
-    g3RenderLog("G3 Play quality msaa=%u shadows=%d ssao=%d motion_blur=%d dof=%d bloom=%d soft_particles=%d reduce_textures=%d",
+    g3RenderLog("G3 Play quality msaa=%u shadows=%d ssao=%d motion_blur=%d dof=%d bloom=%d soft_particles=%d reduce_textures=%d camera_shake_percent=%u",
                 _singleSample ? 1u : 2u,fx[G3Shadows],fx[G3SSAO],fx[G3MotionBlur],
-                fx[G3DepthOfField],fx[G3Bloom],fx[G3SoftParticles],fx[G3ReduceTextures]);
+                fx[G3DepthOfField],fx[G3Bloom],fx[G3SoftParticles],fx[G3ReduceTextures],_playQuality.cameraShakePercent);
 #else
     const char *single=getenv("GOW3_NO_MSAA");
     const BOOL pinnedTwoSample=

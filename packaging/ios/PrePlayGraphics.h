@@ -12,8 +12,20 @@ static const char *const g3EffectKeys[G3EffectCount]={
     [G3ReduceTextures]="G3_REDUCE_TEXTURES"
 };
 
+#define G3_CAMERA_SHAKE_KEY "G3_CAMERA_SHAKE_PERCENT"
+static inline unsigned g3CameraShakePercent(const char *value) {
+    if (value) {
+        if (!strcmp(value,"0")) return 0;
+        if (!strcmp(value,"25")) return 25;
+        if (!strcmp(value,"50")) return 50;
+        if (!strcmp(value,"75")) return 75;
+    }
+    return 100;
+}
+
 static inline G3PlayQuality g3LaunchQuality(void) {
-    G3PlayQuality quality={.singleSample=g3RenderSwitch("GOW3_NO_MSAA",true)};
+    G3PlayQuality quality={.singleSample=g3RenderSwitch("GOW3_NO_MSAA",true),
+                           .cameraShakePercent=g3CameraShakePercent(getenv(G3_CAMERA_SHAKE_KEY))};
     for (unsigned i=0;i<G3EffectCount;++i)
         quality.enabled[i]=g3RenderSwitch(g3EffectKeys[i],i==G3Shadows || i==G3SSAO || i==G3ReduceTextures);
     return quality;

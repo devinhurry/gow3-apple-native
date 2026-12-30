@@ -13,6 +13,7 @@ typedef enum {
 typedef struct {
     bool singleSample;
     bool enabled[G3EffectCount];
+    unsigned cameraShakePercent;
 } G3PlayQuality;
 
 extern G3PlayQuality g3ActiveQuality;

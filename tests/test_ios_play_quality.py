@@ -13,6 +13,18 @@ import play_effects
 
 
 class PlayQuality(unittest.TestCase):
+    def test_shake_bound_only_after_qualified_transform(self):
+        loads = "\n".join(f"rc_vset(&vr[{reg}], rc_vld((0x{offset}ull + r[0]), 16), 16, 1);"
+                          for reg, offset in ((0, "90"), (1, "a0"), (2, "b0"), (9, "c0")))
+        body = "void f_3f490(BbCpu *c) {\nupdate();\n" + loads + "\ncompose();\n}"
+        with patch.object(play_effects, "CAMERA_SHA256", hashlib.sha256(body.encode()).hexdigest()):
+            bound = play_effects.bind_camera_shake(body)
+            self.assertIn(loads + "\ng3ScaleCameraShake(vr[0].f, vr[1].f, vr[2].f, vr[9].f, "
+                          "g3ActiveQuality.cameraShakePercent);\ncompose();", bound)
+            for invalid in ("", body + body, body.replace("update()", "changed()"), bound):
+                with self.assertRaises(ValueError):
+                    play_effects.bind_camera_shake(invalid)
+
     def test_exposure_resets_only_vertex_formats_before_binding(self):
         position = "r[6] = (uint32_t)(0x0ull);\nr[2] = (uint32_t)(0x14ull);"
         body = "void f_1642d0(BbCpu *c) {\nuint64_t *r = c->r;\n" + position + "\nbind(r);\n}"
