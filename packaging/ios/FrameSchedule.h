@@ -49,6 +49,37 @@ static inline int fg_frame_for_update(double target, double refresh, double orig
     return FG_TICK_EMPTY;
 }
 
+// In a 60-on-60 session a fixed 1/60 source interval leaves no midpoint
+// even when the game actually delivers 35–45 frames per second. Quantize
+// publication time on the display link's clock, not the requested cap.
+typedef struct { double target, lead; } G3FGLinkClock;
+typedef struct { double original; int midpoint; } G3FGLinkPlan;
+
+static inline void g3FGLinkObserve(G3FGLinkClock *clock,double target,double received,double refresh) {
+    if (!isfinite(target) || !isfinite(received) || !(target>received) || !(received>0) ||
+        !(refresh>0) || !isfinite(refresh) || target<=clock->target) return;
+    // Allow one display update for the new endpoint to arrive before its
+    // original is due. Keep a fixed offset so callback jitter cannot drift it.
+    if (!clock->target || target-clock->target>4*refresh)
+        clock->lead=fmin(target-received,3*refresh)+1.25*refresh;
+    clock->target=target;
+}
+
+static inline G3FGLinkPlan g3FGLinkPlan(G3FGLinkClock clock,double refresh,double published,
+                                       double previous,double lastOriginal,int held) {
+    if (!(clock.target>0) || !(clock.lead>0) || !(refresh>0) ||
+        !(published>0) || !isfinite(published)) return (G3FGLinkPlan){0};
+    double tick=round((published+clock.lead-clock.target)/refresh);
+    double original=clock.target+tick*refresh;
+    double prior=round((previous+clock.lead-clock.target)/refresh);
+    // An update currently held by the worker can still display the midpoint.
+    // Otherwise only a future update is available. Never postpone an original
+    // while waiting for flow completion.
+    int midpoint=previous>0 && published>previous && tick-prior>=2 &&
+                 tick>=(held ? 1 : 2) && original-lastOriginal>1.5*refresh;
+    return (G3FGLinkPlan){original,midpoint};
+}
+
 static inline double g3PairTime(double ideal, int target, double seed, double refresh) {
     if (target == 48 || target == 80) return ideal - .5 / target;
     if (seed > 0) ideal = seed + round((ideal - seed) / refresh) * refresh;

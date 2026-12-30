@@ -532,6 +532,55 @@ def scene_switch_timings(lines, transitions, delay_reset=False):
     return result
 
 
+def link_clock_receipt(plans, flows, callbacks, first, last):
+    """Check the native equal-rate clock against actual submitted and shown tickets."""
+    if not plans:
+        return None
+    refresh = 1/60
+    originals, midpoints = {}, {}
+    window, sampled_midpoints = set(), set()
+    for output, t, pic, prev, _, _ in callbacks:
+        if pic not in plans or t <= 0:
+            continue
+        stamps = midpoints if prev else originals
+        if pic in stamps or t < plans[pic][0]:
+            raise ValueError("duplicate or premature display link ticket")
+        stamps[pic] = t
+        if first <= output <= last:
+            (sampled_midpoints if prev else window).add(pic)
+    for pic in sampled_midpoints | (midpoints.keys() & window):
+        if not originals.get(pic-1, math.inf) < midpoints[pic] < originals.get(pic, 0):
+            raise ValueError("unbracketed display link midpoint")
+    encoded, shown, latencies = 0, 0, []
+    for pic, (published, target, lead, prior, due, held, generate) in plans.items():
+        if (pic not in flows or not all(math.isfinite(t) and t >= 0 for t in (published, target, lead, prior, due))
+                or not published or held not in (0, 1) or generate not in (0, 1)
+                or bool(flows[pic][0]) != bool(generate)):
+            raise ValueError("invalid display link flow plan")
+        if target:
+            if (not 0 < lead <= 4.25*refresh+1e-8 or abs(due-published-lead) > refresh/2+1e-8
+                    or abs((due-target)/refresh-round((due-target)/refresh)) > 1e-6):
+                raise ValueError("invalid display link phase")
+        elif lead or due or generate:
+            raise ValueError("display link plan without a clock")
+        if generate:
+            if (pic-1 not in plans or not 0 < published-plans[pic-1][0] <= 1/15+1e-8
+                    or due-prior <= 1.5*refresh or due-target < (2-held)*refresh-1e-8
+                    or due-plans[pic-1][0]-lead < 1.5*refresh-1e-8):
+                raise ValueError("display link midpoint has no free refresh")
+        if pic in window:
+            if pic in midpoints:
+                if not generate:
+                    raise ValueError("unplanned display link midpoint")
+                shown += 1
+            encoded += int(generate)
+            latencies.append(1000*(originals[pic]-published))
+    latencies.sort()
+    return dict(plans=len(plans), originals=len(window), encoded=encoded, shown=shown,
+                publish_to_present_median_ms=statistics.median(latencies) if latencies else None,
+                publish_to_present_p95_ms=latencies[math.ceil(.95*len(latencies))-1] if latencies else None)
+
+
 def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer=None, defer_count=1, publication=False, stall=None, pressure=None):
     """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
     if not expected:
@@ -543,8 +592,24 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
     recovered, deferred, missed, inputs = {}, [], {}, {}
     stalls = []
     pending_slots, resumed, released = {}, {}, []
+    plans, link_originals = {}, {}
+    same_rate = False
     for line in lines:
-        if line.startswith("[graph-source] "):
+        if line.startswith("framegen source="):
+            same_rate = line.startswith("framegen source=60 target=60 hz=60 mode=display ")
+        elif line.startswith("[graph-link-original] "):
+            _, pic, published = line.split()
+            pic, published = int(pic), float(published)
+            if not same_rate or pic in link_originals or not 0 < published < math.inf:
+                raise ValueError("invalid original-only link input")
+            link_originals[pic] = published
+        elif line.startswith("[graph-link] "):
+            _, pic, *times, held, generated = line.split()
+            pic = int(pic)
+            if len(times) != 5 or pic in plans or not same_rate:
+                raise ValueError("invalid display link clock record")
+            plans[pic] = (*map(float, times), int(held), int(generated))
+        elif line.startswith("[graph-source] "):
             flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
             if (flip != len(sources)+1 or picture <= 0 or picture in sources or scene < 0 or
                     any(x not in (0, 1) for x in (depth, reset, spatial)) or
@@ -565,6 +630,8 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
             picture, previous, history, reset = map(int, line.split()[1:])
             if not generate or picture in flows or reset not in (0, 1) or (reset and previous):
                 raise ValueError("invalid frame generation operation")
+            if same_rate != (picture in plans):
+                raise ValueError("missing or unexpected display link clock")
             flows[picture] = (previous, history, reset)
         elif line.startswith("[graph-input] "):
             _, pic, reset, published, start, end = line.split()
@@ -803,6 +870,18 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                 raise ValueError("out-of-order post-switch presentation")
             transitions.append(dict(picture=pic, source=list(src), target=list(dst),
                                     logical=list(next(iter(registrations))), reseeded=pic in reseeded))
+    if link_originals.keys() & flows.keys() or not link_originals.keys() <= sources.keys():
+        raise ValueError("original-only link ticket contradicts capture")
+    for p, timestamp in link_originals.items():
+        if p in inputs and timestamp != inputs[p][1]:
+            raise ValueError("original-only link publication time mismatch")
+    if plans and inputs:
+        publication = True
+        for p in plans.keys() & inputs.keys():
+            if plans[p][0] != inputs[p][1]:
+                raise ValueError("link publication time mismatch")
+        if (originals & inputs.keys()) - flows.keys() - link_originals.keys():
+            raise ValueError("unaccounted display link capture")
     if len(released) != int(pressure is not None):
         raise ValueError("missing or unexpected slot release")
     if not pending_slots.keys() <= sources.keys() or not resumed.keys() <= pending_slots.keys():
@@ -832,7 +911,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                        for p in kept)):
             raise ValueError("unverified slot saturation or recovery")
         required = [*protected, *kept, last_held+1]
-        if not set(required) <= originals & flows.keys() & inputs.keys():
+        if not set(required) <= originals & (flows.keys() | link_originals.keys()) & inputs.keys():
             raise ValueError("missing original after slot pressure")
         left = presentation_time(required[0], 0, "slot")
         if left < inputs[required[0]][2]:
@@ -843,7 +922,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
                     ((prev, p) in pairs and not left < presentation_time(p, prev, "slot") < right)):
                 raise ValueError("out-of-order slot recovery")
             left = right
-        if evicted and flows[kept.start] != (0, 0, 1):
+        if evicted and kept.start in flows and flows[kept.start] != (0, 0, 1):
             raise ValueError("missing history reset after slot eviction")
         slot_receipt = dict(first=start, count=count, resumed=list(kept), evicted=sorted(evicted),
                             publish_to_capture_ms=[1000*(inputs[p][2]-inputs[p][1]) for p in kept],
@@ -891,7 +970,9 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None, defer
         capture_us = dict(median=round(statistics.median(durations), 3),
                           p95=round(durations[math.ceil(len(durations)*.95)-1], 3),
                           maximum=round(durations[-1], 3))
-    return dict(upscale=upscale, frame_generation=generate, first=first, last=last, transitions=transitions,
+    clock = link_clock_receipt(plans, flows, callbacks, first, last)
+    return dict(link_clock=clock, upscale=upscale, frame_generation=generate, first=first, last=last, transitions=transitions,
+                link_originals=len(link_originals), link_direct_inputs=len(link_originals.keys() & inputs.keys()),
                 slot_pressure=slot_receipt, all_pending=len(pending_slots), all_resumed=len(resumed),
                 main_stall=stall_receipt, publication_capture_us=capture_us, publication_without_flow=len(inputs.keys()-flows.keys()),
                 callbacks=counts["callbacks"], unconfirmed=counts["callbacks"]-len(shown),
@@ -2509,7 +2590,7 @@ def main(argv=None):
     live.add_argument("--graph-upscale", choices=("spatial", "temporal", "hybrid"),
                       help="trace window presentation from the completed source tickets in a battle graph")
     live.add_argument("--graph-slot-pressure", type=int, nargs=2, metavar=("PICTURE", "COUNT"),
-                      help="hold three real frame generation jobs for 1–3 paired publications")
+                      help="hold three real frame generation jobs for 1–3 publication-driven inputs")
     live.add_argument("--graph-main-stall", type=int, nargs=2, metavar=("PICTURE", "MS"),
                       help="block the Mac test main thread for 200–800 ms during paired presentation")
     live.add_argument("--graph-delay-reset", action="store_true",
@@ -2595,10 +2676,10 @@ def main(argv=None):
     if (args.ray_check or args.ray_compare or args.fixed_window) and (args.frame_graph is not None or args.gpu_every or
                                                args.trace_texture_usage or not (args.single_sample or msaa_fixed)):
         parser.error("fixed and ray trials need exclusive profiling and --single-sample except for graph alpha, clear, projection, depth, composite, resolve, shadow, and post trials with --two-sample")
-    if args.graph_slot_pressure and (not args.frame_generation or args.fps_limit >= 60
+    if args.graph_slot_pressure and (not args.frame_generation
                                       or not 3 < args.graph_slot_pressure[0] < 2**32-3
                                       or not 1 <= args.graph_slot_pressure[1] <= 3):
-        parser.error("--graph-slot-pressure needs paired presentation, PICTURE and 1–3 publications")
+        parser.error("--graph-slot-pressure needs publication capture, PICTURE and 1–3 publications")
     if args.graph_main_stall and (not args.frame_generation or args.fps_limit >= 60 or args.graph_defer_picture
                                   or not 1 < args.graph_main_stall[0] < 2**32 or not 200 <= args.graph_main_stall[1] <= 800):
         parser.error("--graph-main-stall needs paired presentation, PICTURE and 200–800 ms, without deferral")

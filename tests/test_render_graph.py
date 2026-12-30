@@ -106,6 +106,32 @@ class RenderGraph(unittest.TestCase):
             with self.assertRaises(ValueError):
                 display_graph_receipt(lines, {60}, mode, generate)
 
+    def test_display_link_clock_uses_actual_publications_and_confirmed_endpoints(self):
+        from mac_battle import link_clock_receipt
+        # First source is 50 ms before tick 10, the next lands two ticks later.
+        r = 1/60
+        plans = {51: (10-.05, 10-r, .05, 0., 10., 0, 0),
+                 52: (10+2*r-.05, 10+r, .05, 10., 10+2*r, 1, 1)}
+        flows = {51: (0, 0, 1), 52: (51, 51, 0)}
+        callbacks = [(9, 10., 51, 0, 0, 0), (11, 10+2*r, 52, 0, 0, 0),
+                     (10, 10+r, 52, 51, 51, 0)]
+        receipt = link_clock_receipt(plans, flows, callbacks, 10, 11)
+        self.assertEqual((receipt["originals"], receipt["encoded"], receipt["shown"]), (1, 1, 1))
+        self.assertAlmostEqual(receipt["publish_to_present_median_ms"], 50)
+        # A generated frame can be in the window even if the original's
+        # feedback arrived later. It still requires both positive timestamps.
+        for rows in (callbacks[1:], callbacks[::2], callbacks+[callbacks[-1]],
+                     callbacks[:2]+[(10, 10., 52, 51, 51, 0)],
+                     [callbacks[0], (11, 0., 52, 0, 0, 0), callbacks[-1]]):
+            with self.assertRaises(ValueError):
+                link_clock_receipt(plans, flows, rows, 10, 10)
+        for index, value in ((0, 10-r-.05), (1, 10.01), (2, float("nan")), (3, 10+r),
+                             (4, 10.), (5, 0), (6, 0)):
+            bad = list(plans[52])
+            bad[index] = value
+            with self.subTest(field=index), self.assertRaises(ValueError):
+                link_clock_receipt({51: plans[51], 52: bad}, flows, callbacks, 9, 11)
+
     def test_slots_resume_only_readable_originals_in_order(self):
         from mac_battle import display_graph_receipt
 
@@ -144,6 +170,25 @@ class RenderGraph(unittest.TestCase):
             self.assertEqual((result["all_pending"], result["all_resumed"]), (count, min(count, 2)))
             self.assertEqual(result["slot_pressure"]["evicted"], [20] if count == 3 else [])
             self.assertEqual(result["original_gaps"], int(count == 3))
+        # The game can resume a full 60 Hz cadence without ending the
+        # display-link session. Original-only jobs then have no flow pass.
+        linked = []
+        for line in trace(2):
+            if line.startswith("[graph-flow] 59 "):
+                linked += ["framegen source=60 target=60 hz=60 mode=display flow=1672x1080",
+                           "[graph-link] 59 59.001 59.051 0.05 0 59.051 0 0", "[graph-flow] 59 0 0 1"]
+            elif line.startswith("[graph-flow] 60 "):
+                linked.append("[graph-link-original] 60 60.001")
+            elif not line.startswith(("Mac presentation at 60: 60.6 ", "Mac presentation at 59: 59.6 ")):
+                linked.append(line)
+        summary = check(linked, 2)
+        self.assertEqual(summary["link_direct_inputs"], 1)
+        self.assertEqual(summary["link_clock"]["originals"], 1)
+        for a, b in (("[graph-link-original] 60 60.001", ""), ("60 60.001", "60 60.002"),
+                     ("[graph-link] 59 59.001", "[graph-link] 59 59.002"),
+                     ("source=60 target=60", "source=60 target=120")):
+            with self.subTest(a=a), self.assertRaises(ValueError):
+                check([row.replace(a, b) for row in linked], 2)
         rows = trace(2)
         release = rows.pop(rows.index("[graph-release-slots] 21 2 3"))
         for bad in ([release]+rows, rows+[release]):

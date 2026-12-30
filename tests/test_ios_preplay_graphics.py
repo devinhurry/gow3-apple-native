@@ -52,6 +52,41 @@ int main(void) {
     assert(g3SourcePeriod(120,1,false)==1000000000ull/60);
     assert(g3SourcePeriod(120,2,true)==1000000000ull/30);
     assert(g3SourcePeriod(0,1,true)==0);
+    const double refresh60=1./60, epoch=287213.5;
+    G3FGLinkClock clock={0};
+    assert(!g3FGLinkPlan(clock,refresh60,epoch,epoch-refresh60,0,1).original);
+    g3FGLinkObserve(&clock,NAN,epoch,refresh60);
+    g3FGLinkObserve(&clock,epoch,epoch,refresh60);
+    assert(!clock.target);
+    g3FGLinkObserve(&clock,epoch,epoch-2*refresh60,refresh60);
+    assert(clock.target==epoch);
+    double lead=clock.lead;
+    g3FGLinkObserve(&clock,epoch+refresh60,epoch,refresh60);
+    assert(clock.lead==lead);
+    // A 60 Hz display has 20 free ticks per second for a 40 fps source,
+    // and none for a locked 60 fps source. Sweep fractional phases.
+    for (int rate=30;rate<=60;rate++) for (int phase=0;phase<32;phase++) {
+        int count=0;
+        double p=epoch+(phase+.31)*refresh60/32;
+        for (int j=1;j<=rate;j++) {
+            double t=p+j/(double)rate, previous=p+(j-1)/(double)rate;
+            double lastTick=epoch+round((previous+lead-epoch)/refresh60)*refresh60;
+            G3FGLinkClock current={lastTick,lead};
+            G3FGLinkPlan plan=g3FGLinkPlan(current,refresh60,t,previous,lastTick,0);
+            assert(fabs(plan.original-t-lead)<=refresh60/2+1e-8);
+            if (!plan.midpoint) continue;
+            ++count;
+            double mid=plan.original-refresh60;
+            assert(mid>lastTick);
+            current.target=mid;
+            assert(!g3FGLinkPlan(current,refresh60,t,previous,lastTick,0).midpoint);
+            assert(g3FGLinkPlan(current,refresh60,t,previous,lastTick,1).midpoint);
+            assert(!g3FGLinkPlan(current,refresh60,t,previous,mid,1).midpoint);
+            assert(fg_frame_for_update(mid,refresh60,plan.original,mid,1,1)==FG_TICK_GENERATED);
+            assert(fg_frame_for_update(plan.original,refresh60,plan.original,mid,1,1)==FG_TICK_ORIGINAL);
+        }
+        assert(count==60-rate);
+    }
     const double dt=1./120, original=1+2*dt, mid=1+dt;
     assert(fg_frame_for_update(mid,dt,original,mid,1,1)==FG_TICK_GENERATED);
     assert(fg_frame_for_update(mid,dt,original,mid,1,0)==FG_TICK_EMPTY);

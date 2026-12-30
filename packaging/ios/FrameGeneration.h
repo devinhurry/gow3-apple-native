@@ -121,18 +121,20 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     _Atomic bool _stopped, _updatePending;
     _Atomic uint64_t _update, _refreshNS;
     int _rate, _hz, _inFlight;
-    BOOL _useLink, _onscreen;
+    BOOL _useLink, _onscreen, _matchRefresh;
+    G3FGLinkClock _linkClock;
     double _interval, _previousTime, _firstOriginal, _lastOriginal, _refreshAt;
     uint64_t _previous, _lastTicket, _seed, _refreshTicket, _skipped;
     id<CAMetalDrawable> _held;
     uint64_t _heldUpdate;
     double _heldTarget, _heldDeadline;
-    double _lastUpdate, _lastCapture; // display link on main, paired capture under ring monitor
+    _Atomic double _lastUpdate; // main display link, read on the capture thread
+    double _lastCapture; // ring monitor
     unsigned _generated, _originals, _late, _shown, _generatedShown;
 }
 
 - (BOOL)stopped { return atomic_load(&_stopped); }
-- (BOOL)usesPublicationClock { return !_useLink && g3RGExecuting(graphMode); }
+- (BOOL)usesPublicationClock { return (!_useLink || _matchRefresh) && g3RGExecuting(graphMode); }
 - (void)stop { [self stopWithCompletion:nil]; }
 - (void)stopWithCompletion:(dispatch_block_t)completion {
     atomic_store(&_stopped,true);
@@ -212,6 +214,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     _interval=1./source;
     _rate=target;
     _useLink=source>=60;
+    _matchRefresh=_useLink && source==target && g3RGExecuting(graphMode);
     _hz=target;
     if (target==48 || target==80) {
         BOOL exact=screenRate==target;
@@ -243,19 +246,22 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     return YES;
 }
 
+// Check the drawable clock once per input, never on a delayed slot wake.
+- (BOOL)linkAliveAt:(double)time {
+    if (!_useLink) return YES;
+    double now=CACurrentMediaTime();
+    if (time-_lastCapture>1.) _lastUpdate=now;
+    _lastCapture=time;
+    if (now-_lastUpdate<=1.) return YES;
+    [self fail:@"Metal display link stopped supplying drawables"];
+    return NO;
+}
+
 // The caller holds the ring monitor. Only the short snapshot reads the
 // published slot. Do not put the flow search or drawable waits on g_pq4.
 - (BOOL)snapshot:(G3PresentRing *)ring source:(id<MTLTexture>)source picture:(uint64_t)picture
             time:(double)time reset:(BOOL)reset interpolate:(BOOL)interpolate {
-    if (atomic_load(&_stopped)) return YES;
-    if (_useLink) {
-        if (time-_lastCapture>1.) _lastUpdate=CACurrentMediaTime();
-        _lastCapture=time;
-        if (CACurrentMediaTime()-_lastUpdate>1.) {
-            [self fail:@"Metal display link stopped supplying drawables"];
-            return YES;
-        }
-    }
+    if (atomic_load(&_stopped) || ![self linkAliveAt:time]) return YES;
     int index=g3TakeFGSlot(&_pool->available,false);
     if (index<0) {
         // Bounded shedding. Distinguish occupied slots from a publication
@@ -321,6 +327,7 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     if (retry) {
         if (!_pending.count || _pending.items[_pending.count-1].ticket!=current) return YES;
     } else {
+        if (![self linkAliveAt:ring->publishedAt]) return NO;
         while (_pending.count && _pending.items[0].ticket<current-1) {
             if (traceFlow) g3RenderLog("[graph-busy] %llu",_pending.items[0].ticket);
             g3PopFGInput(&_pending);
@@ -370,17 +377,27 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 - (void)captured:(G3FGJob *)job {
     [_jobs addObject:job];
     if (!job->interpolate) {
+        if (traceFlow && _matchRefresh) g3RenderLog("[graph-link-original] %llu %.9f",job->ticket,job->time);
         _previous=0;
         [self ready];
         return;
     }
     BOOL reset=job->temporalReset || !_previous || job->ticket!=_previous+1 || !(job->time>_previousTime) ||
                job->time-_previousTime>1./15;
+    BOOL generate=!reset && _onscreen;
+    if (_matchRefresh) {
+        BOOL held=_held && CACurrentMediaTime()<_heldDeadline && _heldUpdate==atomic_load(&_update);
+        G3FGLinkPlan timing=g3FGLinkPlan(_linkClock,1./_hz,job->time,_previousTime,_lastOriginal,held);
+        job->originalAt=timing.original;
+        generate=generate && timing.midpoint;
+        if (traceFlow) g3RenderLog("[graph-link] %llu %.9f %.9f %.9f %.9f %.9f %u %u",job->ticket,
+            job->time,_linkClock.target,_linkClock.lead,_lastOriginal,job->originalAt,(unsigned)held,(unsigned)generate);
+    }
     G3FGSlot *s=job->slot;
     [s->allocator reset];
     id<MTL4CommandBuffer> cb=s->buffer;
     [cb beginCommandBufferWithAllocator:s->allocator];
-    int result=fg_flow_encode(cb,_flow,s->original,!reset && _onscreen ? s->generated : nil,
+    int result=fg_flow_encode(cb,_flow,s->original,generate ? s->generated : nil,
                               job->ticket,_previous,reset);
     [cb endCommandBuffer];
     if (result<0) { [self fail:@"flow encoding failed"]; return; }
@@ -531,8 +548,9 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     }
     G3FGJob *job=_jobs.firstObject;
     if (!job || !job->generated || job->processing || ![self canPair:job->ticket] || _inFlight>=G3FGSlots-1) return;
-    if (fg_frame_for_update(_heldTarget,1./_hz,_lastOriginal+job->interval,
-                            _lastOriginal+job->interval/2,1,1)!=FG_TICK_GENERATED) return;
+    double original=_matchRefresh ? job->originalAt : _lastOriginal+job->interval;
+    double mid=_matchRefresh ? original-1./_hz : _lastOriginal+job->interval/2;
+    if (fg_frame_for_update(_heldTarget,1./_hz,original,mid,1,1)!=FG_TICK_GENERATED) return;
     job->generated=NO;
     if ([self present:job original:NO drawable:_held at:0 deadline:_heldDeadline]<=0) ++_late;
     _held=nil;
@@ -542,7 +560,16 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
     if (atomic_load(&_stopped) || !drawable || !isfinite(target) || !(CACurrentMediaTime()<deadline)) return;
     G3FGJob *job=_jobs.firstObject;
     double original=target,mid=INFINITY,refresh=1./_hz;
-    if (!job || (job->interpolate && !(_lastOriginal && CACurrentMediaTime()-job->time>=job->interval))) {
+    if (_matchRefresh) {
+        if (!job) {
+            // A capture may finish on the worker before this update expires.
+            original=target+refresh;
+            mid=target;
+        } else if (job->originalAt>0) {
+            original=job->originalAt;
+            mid=original-refresh;
+        }
+    } else if (!job || (job->interpolate && !(_lastOriginal && CACurrentMediaTime()-job->time>=job->interval))) {
         if (!_lastOriginal) {
             if (!job) return;
             if (!_firstOriginal) _firstOriginal=target+_interval/2;
@@ -576,12 +603,14 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
 
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
     double target=update.targetPresentationTimestamp, deadline=update.targetTimestamp;
-    if (link!=_metal || !(CACurrentMediaTime()<deadline)) return;
+    double received=CACurrentMediaTime();
+    if (link!=_metal || !(received<deadline)) return;
     if (update.drawable) _lastUpdate=CACurrentMediaTime();
     uint64_t number=atomic_fetch_add(&_update,1)+1;
     if (atomic_exchange(&_updatePending,true)) return;
     id<CAMetalDrawable> drawable=update.drawable;
     dispatch_async(_worker, ^{
+        if (self->_matchRefresh) g3FGLinkObserve(&self->_linkClock,target,received,1./self->_hz);
         [self display:drawable target:target deadline:deadline update:number];
         atomic_store(&self->_updatePending,false);
     });

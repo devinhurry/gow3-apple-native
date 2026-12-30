@@ -1087,7 +1087,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
 #include "TemporalScanout.inc"
 #endif
 #if G3_PLAY_ASPECT
-// Paired presentation needs no drawable or UI state to take a snapshot.
+// Publication-driven sessions need no drawable or UI state for a snapshot.
 // Call only after successful VideoOut copy feedback and publication.
 - (BOOL)capturePublishedFrame:(G3FrameGeneration *)retry {
     @synchronized(_displayRing) {
