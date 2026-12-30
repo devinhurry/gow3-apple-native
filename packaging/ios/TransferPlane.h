@@ -38,11 +38,15 @@ static inline BOOL g3TransferPlanePrepare(G3TransferPlane *plane,id<MTLDevice> d
 
 // Compare the actual result after the GPU fence. Unwritten columns may
 // contain arbitrary bytes from an earlier dispatch and are never consumed.
-static inline BOOL g3TransferPlaneMatches(const G3TransferPlane *plane,unsigned width,unsigned height) {
-    if (!width || !height || width>plane->input.width || height>plane->input.height) return NO;
+static inline BOOL g3TransferPlaneMatches(const G3TransferPlane *plane,MTLRegion region) {
+    const NSUInteger x=region.origin.x,y=region.origin.y,w=region.size.width,h=region.size.height;
+    if (!w || !h || region.origin.z || region.size.depth!=1 ||
+        x>=plane->input.width || w>plane->input.width-x ||
+        y>=plane->input.height || h>plane->input.height-y) return NO;
     const uint8_t *in=plane->input.buffer.contents,*out=plane->output.buffer.contents;
     NSUInteger pitch=plane->input.bufferBytesPerRow;
-    for (unsigned y=0;y<height;y++)
-        if (memcmp(in+y*pitch,out+y*pitch,(size_t)width*4)) return NO;
+    // Input is uniform, so even a shifted source has this same row.
+    for (NSUInteger row=y;row<y+h;row++)
+        if (memcmp(in+row*pitch+x*4,out+row*pitch+x*4,w*4)) return NO;
     return YES;
 }

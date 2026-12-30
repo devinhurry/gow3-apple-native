@@ -1696,7 +1696,6 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     unsigned stride=0, texel=0, row=0;
     unsigned width=MIN(params[4],draw->flat[32]*8u), height=MIN(params[5],draw->flat[33]*8u);
     BOOL plane=!unbound && (size_t)width*height>=256*1024 &&
-        !(params[0]|params[1]|params[2]|params[3]) &&
         ((src[3]>>20)&31)==10 && ((dst[3]>>20)&31)==14 &&
         ((src[1]>>20)&1023)==0x10a && ((dst[1]>>20)&1023)==0x10a &&
         src[2]==dst[2] && ((src[4]^dst[4])&(16383u<<13))==0;
@@ -1868,7 +1867,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     uint32_t pixel;
     // The guest shader still ran. Only an exact match of its returned
     // rectangle and the current writable backing needs no pixel conversion.
-    BOOL unchanged=plane && map && g3TransferPlaneMatches(&_transferPlane,width,height) &&
+    BOOL unchanged=plane && map && g3TransferPlaneMatches(&_transferPlane,region) &&
         runtime_memory_uniform32(draw->address,planeBytes,&pixel,&base) && pixel==_transferPlane.pixel;
     if (_traceFetch && plane) { ++_planeTransfers; _planeMatches+=unchanged; }
     if (!result && !unchanged) {

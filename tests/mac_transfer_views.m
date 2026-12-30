@@ -81,12 +81,19 @@ int main(int argc,const char **argv) { @autoreleasepool {
         CHECK(!memcmp(src,dst,row*h));
         if (flat) {
             CHECK(dst[0]==(k==5 ? 0 : 0x12345678u));
-            CHECK(g3TransferPlaneMatches(&plane,w,h));
+            MTLRegion full=MTLRegionMake2D(0,0,w,h);
+            MTLRegion clipped=MTLRegionMake2D(7,140,w-107,h-140);
+            CHECK(g3TransferPlaneMatches(&plane,full));
+            CHECK(!g3TransferPlaneMatches(&plane,MTLRegionMake2D(0,1,w,h)));
             dst[w*h-1]^=1;
-            CHECK(!g3TransferPlaneMatches(&plane,w,h));
-            CHECK(g3TransferPlaneMatches(&plane,w-100,h));
+            dst[w*140+6]^=1;
+            CHECK(!g3TransferPlaneMatches(&plane,full));
+            CHECK(g3TransferPlaneMatches(&plane,clipped));
             dst[w*(h-1)+w-101]^=1;
-            CHECK(!g3TransferPlaneMatches(&plane,w-100,h));
+            CHECK(!g3TransferPlaneMatches(&plane,clipped));
+            uint32_t found=0;
+            [views[1] getBytes:&found bytesPerRow:4 fromRegion:MTLRegionMake2D(w-101,h-1,1,1) mipmapLevel:0];
+            CHECK(found==(plane.pixel^1));
             continue;
         }
         for (NSUInteger j=w*h*4;j<buffers[1].length/4;j++) CHECK(dst[j]==0xccccccccu);
