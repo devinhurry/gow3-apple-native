@@ -290,19 +290,38 @@ static BOOL checkReplayTiming(void) {
     CHECK(s.unknown==s.gaps);
     // Bridge and reorder feedback. Preserve the left edge's timestamps and
     // the right edge's seal. Clip already-overlapped work to the previous end.
-    g3ReplayCommit(&t,12,14,false,false,(G3ReplayStages){6,8,11});
-    g3ReplayCommit(&t,9,10,true,false,(G3ReplayStages){3,5,7});
-    g3ReplayCommit(&t,10,13,false,false,(G3ReplayStages){7,8,9});
+    g3ReplayCommit(&t,12,14,false,false,(G3ReplayStages){6,8,11,{0}});
+    g3ReplayCommit(&t,9,10,true,false,(G3ReplayStages){3,5,7,{0}});
+    g3ReplayCommit(&t,10,13,false,false,(G3ReplayStages){7,8,9,{0}});
     g3ReplayCommit(&t,1,2,false,true,(G3ReplayStages){0});
-    g3ReplayCommit(&t,18,20,false,false,(G3ReplayStages){11,15,17});
+    g3ReplayCommit(&t,18,20,false,false,(G3ReplayStages){11,15,17,{0}});
     s=g3TakeReplayTiming(&t);
     CHECK(s.covered==8 && s.gaps==11 && s.afterPresent==7 && s.afterQuery==0);
     CHECK(s.producer==1 && s.recorder==3 && s.preCommit==4 && s.queued==3 && s.unknown==0);
+    CHECK(s.noJob==1 && s.postPresentProducer==1);
+    // Sleep overlaps two gaps and an intervening GPU interval. Never add
+    // it to the producer phases, or count the part hidden by the GPU.
+    g3ReplaySleep(&t,1,4);
+    g3ReplaySleep(&t,3,10); // overlapping observation rejected
+    g3ReplaySleep(&t,9,22);
+    g3ReplaySleep(&t,NAN,100);
+    g3ReplayCommit(&t,24,25,false,false,(G3ReplayStages){21,22,23,{3,5,6,7,12,18,1,3}});
+    g3ReplayCommit(&t,1,2,false,true,(G3ReplayStages){0});
+    g3ReplayCommit(&t,14,16,false,false,(G3ReplayStages){11,12,13,{3,5,6,7,8,10,1,5}});
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.producer==14 && s.beforeJob==1 && s.boundary==2 && s.snapshot==1 && s.dispatch==1);
+    CHECK(s.worker==5 && s.flipWait==4 && s.noJob==0);
+    CHECK(s.pacedProducer==9 && s.postPresentProducer==9 && s.priorFlip==3);
+    // Delayed feedback across a reporting boundary can still overlap sleep.
+    g3ReplayInterval(&t,18,19,false);
+    g3ReplayCommit(&t,25,26,false,false,(G3ReplayStages){23,24,25,{4,3,6,7,0,0,0,0}});
+    s=g3TakeReplayTiming(&t);
+    CHECK(s.pacedProducer==3 && s.noJob==4 && s.worker==0);
     // An ambiguous start or a clock inversion cannot be attributed.
     g3ReplayInterval(&t,1,2,false);
-    g3ReplayCommit(&t,6,7,false,false,(G3ReplayStages){3,4,5});
-    g3ReplayCommit(&t,6,8,false,false,(G3ReplayStages){3,4,5});
-    g3ReplayCommit(&t,9,10,false,false,(G3ReplayStages){6,7,11});
+    g3ReplayCommit(&t,6,7,false,false,(G3ReplayStages){3,4,5,{0}});
+    g3ReplayCommit(&t,6,8,false,false,(G3ReplayStages){3,4,5,{0}});
+    g3ReplayCommit(&t,9,10,false,false,(G3ReplayStages){6,7,11,{0}});
     s=g3TakeReplayTiming(&t);
     CHECK(s.unknown==5 && s.gaps==5 && s.producer==0 && s.queued==0);
     g3ReplayInterval(&t,1,2,false);

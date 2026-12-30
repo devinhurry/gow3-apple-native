@@ -74,6 +74,7 @@ extern bool g3AirNativeVertPlusWorldAuthorized(void);
 #include "FirstBattleReplay.h"
 #include "GnmProvenance.h"
 #include "PerfPhases.h"
+#include "ReplayTiming.h"
 #include "runtime.h"
 #include <stdio.h>
 #include <pthread.h>
@@ -757,6 +758,12 @@ static const char *dispatch_direct(const Registers *r,const uint32_t *p) {
 // Suspend the entire DCB (including any enclosing IB) without acknowledging
 // the wait or replacing the original stop reason with a second failure.
 static const char waitCancelled[]="cancelled during guest shutdown";
+#if G3_PLAY_ASPECT
+_Thread_local G3ProducerTimes g3ProducerTimes;
+static inline double g3ProducerNow(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)*1.e-9;
+}
+#endif
 static const char *wait_memory(const uint32_t *p,bool flipWait) {
     uintptr_t addr=p[1]|((uintptr_t)p[2]<<32);
     if ((p[0]!=0x14 && p[0]!=0x13) || (p[1]&3) || (p[2]>>16) ||
@@ -1013,7 +1020,13 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
                 break;
             case 0x3c: {
                 if (length!=7) G3_PACKET_STOP("GNM WAIT_REG_MEM",op);
+#if G3_PLAY_ASPECT
+                if (flipWait && g3ProducerTimes.started) g3ProducerTimes.flipStart=g3ProducerNow();
+#endif
                 const char *result=ready ? NULL : wait_memory(p,flipWait);
+#if G3_PLAY_ASPECT
+                if (flipWait && g3ProducerTimes.started) g3ProducerTimes.flipEnd=g3ProducerNow();
+#endif
                 if (result) G3_PACKET_STOP(result,op);
                 break;
             }
@@ -1091,6 +1104,9 @@ static const char *execute(void *opaque,const uint32_t *words,uint32_t total) {
  * the preceding flip. A synchronous implementation deadlocks there. */
 typedef struct {
     G3PM4Item work;
+#if G3_PLAY_ASPECT
+    double entered,drainedAt,posted;
+#endif
     uint32_t total;
 #if G3_AIR_WIDE_NEXT_BOUNDARY
     uint64_t airRank;
@@ -1289,6 +1305,13 @@ uint64_t g3WorkerIngressJob(void) { return currentIngress; }
 #endif
 static void process(void *opaque) {
     Submission *job=opaque;
+#if G3_PLAY_ASPECT
+    // Only the serial PM4 executor reads or updates the previous wait.
+    static double lastFlipStart,lastFlipEnd;
+    if (profile) g3ProducerTimes=(G3ProducerTimes){
+        .enter=job->entered,.drained=job->drainedAt,.posted=job->posted,.started=g3ProducerNow(),
+        .priorFlipStart=lastFlipStart,.priorFlipEnd=lastFlipEnd};
+#endif
 #if G3_AIR_WIDE_NEXT_BOUNDARY
     airWorkerRank=job->airRank;
 #endif
@@ -1398,6 +1421,13 @@ static void process(void *opaque) {
 #endif
         }
     }
+#if G3_PLAY_ASPECT
+    if (profile) {
+        lastFlipStart=g3ProducerTimes.flipStart;
+        lastFlipEnd=g3ProducerTimes.flipEnd;
+        g3ProducerTimes=(G3ProducerTimes){0};
+    }
+#endif
     free(job);
 #if G3_TRACK_GUEST_EOP
     if (g3EopTraceEnabled) {
@@ -1432,6 +1462,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         return (int32_t)0x80d11000;
     }
     pthread_once(&once,make_ring);
+#if G3_PLAY_ASPECT
+    const double entered=profile ? g3ProducerNow() : 0;
+#endif
     if (elevatedSubmitQoS) gnm_raise_submit_thread_qos();
     if (atomic_exchange(&boundary,0)) {
         if (dedicatedPM4) g3PM4Post(NULL,NULL,drained);
@@ -1439,6 +1472,9 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
     }
     if (atomic_load(&failed) || gow3_ios_stopping()) return (int32_t)0x80d11000;
     if (!count) return 0;
+#if G3_PLAY_ASPECT
+    const double drainedAt=profile ? g3ProducerNow() : 0;
+#endif
     size_t bytes=0;
     for (uint32_t i=0;i<count;i++) {
         if (!buffers[i] || sizes[i]%4 || bytes+sizes[i]>(uint64_t)UINT32_MAX*4 ||
@@ -1483,6 +1519,13 @@ int32_t g3_submit(uint32_t count,const uint32_t **buffers,const uint32_t *sizes,
         const uint64_t stable=!(airCopyEpoch&1) && airCopyEpoch==current ? current:0;
         *r=(AirIngressReceipt){job->airRank,stable,g3AirWaitIngress(job->words,job->total)};
         airObserveLater(r);
+    }
+#endif
+#if G3_PLAY_ASPECT
+    if (profile) {
+        job->entered=entered;
+        job->drainedAt=drainedAt;
+        job->posted=g3ProducerNow();
     }
 #endif
     if (dedicatedPM4) g3PM4Post(&job->work,job,process);

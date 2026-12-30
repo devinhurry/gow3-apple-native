@@ -1267,10 +1267,12 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     // Copy and pacing overlap only when the sink supports delaying publication.
     // A delayed GPU has already used this budget.
     // No queue or display monitor is held while waiting for the target.
+    uint64_t pacingStart=0;
     while (deadline) {
         uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         if (now>=deadline) break;
         uint64_t ns=deadline-now;
+        if (_traceFetch && !pacingStart) pacingStart=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #if TARGET_OS_OSX
         // A late VideoOut wake also stalls the next WAIT_REG_MEM. Use the
         // serial producer's one-shot timer with minimal kernel coalescing.
@@ -1290,6 +1292,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
         if (!nanosleep(&rest,NULL)) break;
 #endif
     }
+    if (pacingStart) [_replay profilePacingFrom:pacingStart to:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     uint64_t upcoming=0;
     BOOL pacingReport=NO;

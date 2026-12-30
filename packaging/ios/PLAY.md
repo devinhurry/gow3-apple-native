@@ -539,6 +539,9 @@ Keep the package, game-derived files, save data and provisioning profiles privat
 - `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
 - `Metal 4 policy` 每 60 次输出记录当前提交槽位上限、长通道拆分阈值、提前提交阈值和编码线程每批命令上限。`Metal 4 uniform snapshots` 每 60 个 GNM 作业记录常量复用开关、命中次数和节省的临时缓冲大小。两组数据的统计区间可能不同。
 - `Metal 4 GPU spans` 合并本组收到的游戏队列 GPU 执行区间。每次输出平均覆盖 `covered_ms` 毫秒，区间之间平均空档合计 `gap_ms` 毫秒，其中紧跟查询提交的部分为 `after_query_ms`。整组最长空档为 `max_gap_ms` 毫秒。无有效区间、时间戳异常或区间表溢出时省略这四项。显示队列可以利用这些空档。各类提交按结束原因分组，`query` 可能包含此前的几百次绘制。
+- 同一行的 `producer_ms`、`recorder_ms`、`precommit_ms`、`queued_ms` 和 `unknown_ms` 合计为 `gap_ms`，只统计上一段 GPU 工作结束到下一段开始之间的部分。分界点依次为生产者准备提交、编码完成、调用 Metal 提交。提交调用本身计入排队。紧跟游戏输出写入的空档另记为 `after_present_ms`，它也会出现在上述各项中。
+- Mac 和 iPhone 的 `Metal 4 producer` 对应同组的 `producer_ms`。从上段 GPU 工作结束开始，按下一批工作所属的 GNM 作业划分。进入提交前为 `before_submit_ms`，检查并等待前一帧边界为 `boundary_ms`，验证和复制命令至入队前为 `snapshot_ms`，入队到工作线程接手为 `dispatch_ms`。线程接手后，末尾等待翻页字的时间记为 `flip_wait_ms`，其余经过时间记为 `pm4_ms`（含调度和其他等待）。缺少作业时间戳或顺序异常的部分记为 `untracked_ms`。这七项加起来约等于 `producer_ms`。
+- 同行的三个 `overlap_ms` 只表示时间重叠，不能相加。`pacing_overlap_ms` 是与 VideoOut 拷贝完成后等到刷新目标的实际等待区间重叠的部分，包含唤醒延迟。`prior_flip_overlap_ms` 是与上一作业末尾等待翻页字重叠的部分。`after_present_overlap_ms` 是紧跟游戏输出写入的部分。若三者接近且输出稳定在目标帧率，先对照不限帧结果再判断优化空间。统计每 60 次输出汇总，不输出游戏地址和命令内容。
 - 同一行的 `resizes` 和 `merged_resizes` 分别统计本组实际编码的 VideoOut 缩放次数和省下的重复次数。只有同一批命令中源、目标纹理都相同的连续更新才能合并。读回、拍快照、换纹理或提交前先完成缩放。游戏绘制仍使用原场景纹理。
 - Mac 和 iPhone 共用同一规则。若一个 GNM 作业等待已提交的遮挡查询至少 4 ms，下一个作业可以在另一个尚未完成的查询后提前提交一批绘制。阈值取上次等待前的绘制数减 224，最低为 224。只用已结束的通道，此后队列忙时不再提前提交。查询写回和完成通知顺序不变。`query_leads` 和 `lead_draws` 分别统计本组提前提交的批次和绘制总数。
 - `Metal 4 scanout` 每 60 次 VideoOut 复制报告提交到 GPU 开始的时间、GPU 执行时间、完成到线程唤醒的时间及走独立队列的次数。看 `Metal 4 result waits` 时，注意提交线程等查询结果的时间会与 GPU 绘制重叠。

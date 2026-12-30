@@ -856,6 +856,7 @@ enum { G3ExposureCopies=2 };
             stages.submit=atomic_load(&clock->submit)*1.e-9;
             stages.encoded=atomic_load(&clock->encoded)*1.e-9;
             stages.ready=clock->ready*1.e-9;
+            stages.job=clock->job;
         }
         os_unfair_lock_lock(&_timingLock);
         uint64_t before=_timing->stats.totalNS;
@@ -2173,6 +2174,13 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     return YES;
 }
 
+- (void)profilePacingFrom:(uint64_t)start to:(uint64_t)end {
+    if (!_profile) return;
+    os_unfair_lock_lock(&_timingLock);
+    g3ReplaySleep(_timing,start*1.e-9,end*1.e-9);
+    os_unfair_lock_unlock(&_timingLock);
+}
+
 - (void)profileFrame {
     if (!_profile || ++_frames%60) return;
     if (_batchQueries) printf("Metal 4 query publication at %u: %llu events in %llu ordered blocks\n",
@@ -2272,6 +2280,15 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++)
         if (bySeal[i]) n+=snprintf(line+n,sizeof(line)-n," %s=%.3f",labels[i],bySeal[i]/6e7);
     g3ReplaySummary(line);
+    if (gpu.covered>=0) {
+        snprintf(line,sizeof(line),"Metal 4 producer at %u before_submit_ms=%.3f boundary_ms=%.3f snapshot_ms=%.3f "
+                 "dispatch_ms=%.3f pm4_ms=%.3f flip_wait_ms=%.3f untracked_ms=%.3f "
+                 "pacing_overlap_ms=%.3f after_present_overlap_ms=%.3f prior_flip_overlap_ms=%.3f",
+                 _frames,gpu.beforeJob*1000/60,gpu.boundary*1000/60,gpu.snapshot*1000/60,
+                 gpu.dispatch*1000/60,gpu.worker*1000/60,gpu.flipWait*1000/60,gpu.noJob*1000/60,
+                 gpu.pacedProducer*1000/60,gpu.postPresentProducer*1000/60,gpu.priorFlip*1000/60);
+        g3ReplaySummary(line);
+    }
     n=snprintf(line,sizeof(line),"Metal 4 result waits at %u (count/ms per output)",_frames);
     for (unsigned i=0;i<G3PassCount && n<sizeof(line);i++) {
         uint64_t count=atomic_exchange(&_waitCount[i],0),ns=atomic_exchange(&_waitNS[i],0);

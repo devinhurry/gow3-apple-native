@@ -6,6 +6,7 @@
 #include <os/lock.h>
 #include <objc/runtime.h>
 #include <time.h>
+#include "ReplayTiming.h"
 #include "third_party/nxnative/dm/gfx/nvn/rx_res_op.inc"
 
 // Profiling only. A physical batch keeps the last options object and its
@@ -13,6 +14,7 @@
 @interface G3CommitClock : NSObject {
 @public
     uint64_t ready;
+    G3ProducerTimes job;
     _Atomic uint64_t encoded,submit;
 }
 @end
@@ -23,6 +25,9 @@ static G3CommitClock *g3StartClock(MTL4CommitOptions *options) {
     G3CommitClock *clock=[G3CommitClock new];
     objc_setAssociatedObject(options,&g3ClockKey,clock,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     clock->ready=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#if G3_PLAY_ASPECT
+    clock->job=g3ProducerTimes;
+#endif
     return clock;
 }
 static void g3CommandEncoded(MTL4CommitOptions *options) {

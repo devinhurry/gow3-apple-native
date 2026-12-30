@@ -107,6 +107,10 @@ class MacRecord(unittest.TestCase):
                                                 r"after_query_ms=[\d.]+ producer_ms=[\d.]+ recorder_ms=[\d.]+ "
                                                 r"precommit_ms=[\d.]+ queued_ms=[\d.]+ unknown_ms=0\.000 "
                                                 r"after_present_ms=[\d.]+")
+                self.assertRegex(result.stdout, r"Metal 4 producer at 60 before_submit_ms=0\.000 boundary_ms=0\.000 "
+                                                r"snapshot_ms=0\.000 dispatch_ms=0\.000 pm4_ms=0\.000 "
+                                                r"flip_wait_ms=0\.000 untracked_ms=[\d.]+ pacing_overlap_ms=0\.000 "
+                                                r"after_present_overlap_ms=[\d.]+ prior_flip_overlap_ms=0\.000")
                 if mode == "1":
                     saved = "0[.]0" if policy == "bounded" else "[1-9][0-9]*[.][0-9]"
                     self.assertRegex(result.stdout, rf"Metal 4 handoff at 60: .* {saved} records saved")

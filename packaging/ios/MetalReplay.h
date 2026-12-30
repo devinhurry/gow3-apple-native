@@ -139,4 +139,5 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (void)setHUDTiming:(BOOL)enabled;
 - (uint64_t)sceneGPUTimeWithInvalidCount:(uint64_t *)invalid;
 - (void)profileFrame;
+- (void)profilePacingFrom:(uint64_t)start to:(uint64_t)end;
 @end
