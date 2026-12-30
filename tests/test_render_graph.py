@@ -106,6 +106,39 @@ class RenderGraph(unittest.TestCase):
             with self.assertRaises(ValueError):
                 display_graph_receipt(lines, {60}, mode, generate)
 
+    def test_scene_switch_timings_use_reset_picture_and_scene(self):
+        from mac_battle import scene_switch_timings
+        lines, changes = [], []
+        for i, w in enumerate((1280, 960), 1):
+            p, scene = i*20, i*20+7
+            changes.append(dict(picture=p, source=[w, 640], target=[1672, 1080]))
+            lines += [f"[graph-migrate] {w} 640 {i}.000 {i}.001 {i}.003 {i}.004 {i}.005",
+                      f"[graph-scaler] {scene} {w} 640 1672 1080 1 {i}.006 {i}.007 {i}.012 {i}.013",
+                      f"[graph-source] {p} {p} 1 {scene} 1 1 0 1",
+                      f"[graph-copy] {p} {i}.014 {i}.019 {i}.020",
+                      f"Mac presentation at {p+5}: {i}.050 picture={p} previous=0 history=0 spatial=0",
+                      f"Mac presentation at {p+4}: {i}.008 picture={p-1} previous={p-2} history={p-3} spatial=0",
+                      f"Mac presentation at {p}: {i-1}.950 picture={p-2} previous=0 history=0 spatial=0"]
+        rows = scene_switch_timings(lines, changes)
+        self.assertEqual([r["picture"] for r in rows], [20, 40])
+        self.assertAlmostEqual(rows[0]["prior_present_gap_ms"], 42)
+        self.assertAlmostEqual(rows[0]["peak_present_gap_ms"], 58)
+        self.assertAlmostEqual(rows[0]["peak_original_gap_ms"], 100)
+        self.assertEqual(rows[0]["intervening_originals"], 0)
+        with self.assertRaisesRegex(ValueError, "pre-switch"):
+            scene_switch_timings(lines[:6]+lines[7:], changes)
+        self.assertAlmostEqual(rows[0]["prepare_to_migration_ms"], 1)
+        self.assertAlmostEqual(rows[1]["prepare_to_present_ms"], 50)
+        self.assertAlmostEqual(rows[1]["drain_ms"], 1)
+        self.assertAlmostEqual(rows[1]["replace_scaler_ms"], 5)
+        for broken in (lines[1:], lines+[lines[1]], lines[:2]+lines[3:], lines[:4]+lines[5:],
+                       [lines[0].replace("1.003", "nan")]+lines[1:],
+                       [lines[0].replace("1.003", "1.009")]+lines[1:],
+                       [lines[0], lines[1].replace("1080 1 ", "1080 0 ")]+lines[2:],
+                       [lines[0], lines[1].replace("1280", "960")]+lines[2:]):
+            with self.assertRaises(ValueError):
+                scene_switch_timings(broken, changes)
+
     def test_switching_scene_cuts_both_flow_inputs_even_outside_the_window(self):
         from mac_battle import display_graph_receipt
         lines = ["iOS VideoOut: 3 render targets 1280x828, pitch 1280, format 0x80000000, tiling 0",
@@ -138,6 +171,13 @@ class RenderGraph(unittest.TestCase):
         lost = [line for line in lines if not line.startswith("Mac presentation at 13:")]
         gap = verify(lost)
         self.assertEqual((gap["original_gaps"], gap["gaps_with_flow"]), (1, 1))
+        crowded = [s for s in lines if not s.startswith(("[graph-flow] 20 ", "Mac presentation at 20:"))]
+        skipped = verify(crowded+["[graph-busy] 20"])
+        self.assertEqual((skipped["original_gaps"], skipped["gaps_busy"], skipped["gaps_with_flow"]), (1, 1, 0))
+        with self.assertRaisesRegex(ValueError, "occupied slots"):
+            verify(lines+["[graph-busy] 13"])
+        with self.assertRaisesRegex(ValueError, "occupied frame"):
+            verify(lines+["[graph-busy] 13"]*2)
         # A dropped capture requires a fresh seed, even without a MetalFX reset.
         with self.assertRaisesRegex(ValueError, "capture gap"):
             verify([line.replace("[graph-flow] 5 4 3 0", "[graph-flow] 5 0 0 0")

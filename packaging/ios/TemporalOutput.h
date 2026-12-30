@@ -9,6 +9,7 @@
 @interface G3TemporalSource : NSObject {
 @public
     id<MTLTexture> color, depth;
+    id<MTL4FXTemporalScaler> prepared;
     // Reuse only for the same pair of allocations. Never extend the
     // lifetime of a discarded full scene depth attachment.
     __weak id<MTLTexture> depthSource;
@@ -113,6 +114,49 @@ static inline id<MTL4FXTemporalScaler> g3TemporalScaler(id<MTLDevice> device,id<
         return nil;
     }
     return s;
+}
+
+// One build in flight per screen. The worker owns its compiler and never
+// accesses live scene textures, presentation state or the PM4 producer.
+@interface G3TemporalPreparation : NSObject {
+@public
+    dispatch_group_t group;
+    double queuedAt; // Producer clock for diagnostics.
+    id<MTL4FXTemporalScaler> scaler;
+    NSError *failure;
+}
+@end
+@implementation G3TemporalPreparation
+@end
+
+static inline G3TemporalPreparation *g3PrepareTemporal(id<MTLDevice> device,G3PlayExtent input,G3PlayExtent output) {
+    G3TemporalPreparation *job=[G3TemporalPreparation new];
+    job->group=dispatch_group_create();
+    dispatch_group_async(job->group,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            NSError *error=nil;
+            id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
+            if (compiler) job->scaler=g3TemporalScaler(device,compiler,input,output,&error);
+            if (!job->scaler) job->failure=error ?: [NSError errorWithDomain:@"GOW3.MetalFX" code:3 userInfo:nil];
+        }
+    });
+    return job;
+}
+
+// Poll on the producer. A completed, superseded request may be discarded,
+// but compiler errors are always reported, even if the user changed modes.
+static inline BOOL g3PollTemporal(G3TemporalPreparation *__strong *building,
+                                  G3TemporalPreparation *__strong *ready,NSError **error) {
+    G3TemporalPreparation *job=*building;
+    *ready=nil;
+    if (!job || dispatch_group_wait(job->group,DISPATCH_TIME_NOW)) return YES;
+    *building=nil;
+    if (job->failure) {
+        if (error) *error=job->failure;
+        return NO;
+    }
+    *ready=job;
+    return YES;
 }
 
 // Keep only the compiled scaler while inactive. Each activation gets fresh

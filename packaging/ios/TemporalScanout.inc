@@ -37,6 +37,7 @@
     G3TemporalSource *scene=[G3TemporalSource new];
     scene->color=color!=logical ? color : nil;
     scene->frame=_sceneFrame;
+    scene->prepared=_sceneScaler;
     scene->projection=g3PackScene(_picture);
     if (_temporalZ) {
         id<MTLTexture> z=_temporalZ;
@@ -104,15 +105,27 @@
         return YES;
     }
     G3PlayExtent input={(unsigned)color.width,(unsigned)color.height};
-    if (!g3TemporalMatches(_temporalScaler,input,size)) {
+    const BOOL resize=!g3TemporalMatches(_temporalScaler,input,size);
+    const double start=(resize || !_temporal) && g3RenderFlag("G3_GRAPH_DISPLAY") ? CACurrentMediaTime() : 0;
+    double detached=start, scaled=start;
+    BOOL prebuilt=NO;
+    if (resize) {
         g3RenderLog("metalfx-temporal resize %ux%u -> %ux%u",input.width,input.height,size.width,size.height);
+        [_temporal detachTextures];
         _temporal=nil;
-        _temporalScaler=g3TemporalScaler(_device,_compiler,input,size,error);
+        if (start) detached=CACurrentMediaTime();
+        // A drawable or mode change after scene publication can change the
+        // output extent. Never bind an incompatible prebuilt scaler.
+        prebuilt=g3TemporalMatches(scene->prepared,input,size);
+        _temporalScaler=prebuilt ? scene->prepared : g3TemporalScaler(_device,_compiler,input,size,error);
         if (!_temporalScaler) return NO;
+        if (start) scaled=CACurrentMediaTime();
     }
     if (!_temporal) {
         _temporal=g3NewTemporal(_device,_compiler,_temporalLibrary,_temporalScaler,_graph.mode,error);
         if (!_temporal) return NO;
+        if (start) g3RenderLog("[graph-scaler] %llu %u %u %u %u %u %.9f %.9f %.9f %.9f",
+            scene->frame,input.width,input.height,size.width,size.height,prebuilt,start,detached,scaled,CACurrentMediaTime());
         g3RenderLog("Metal 4 MetalFX temporal %ux%u -> %ux%u spatial=%d target=%ux%u depth=%d",
             input.width,input.height,size.width,size.height,plan.spatial,output.width,output.height,scene->depth!=nil);
     }

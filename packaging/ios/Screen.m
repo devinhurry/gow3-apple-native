@@ -391,6 +391,8 @@ static void g3IndexLibrary(void *context,const uint8_t *hash,uint64_t offset,uin
     G3TemporalOutput *_temporal;
     _Atomic(uint64_t) _outputPixels;
     // PM4 thread only. Latch the viewport offset once for the entire scene.
+    G3TemporalPreparation *_buildingTemporal;
+    id<MTL4FXTemporalScaler> _sceneScaler;
     uint64_t _sceneFrame;
     BOOL _temporalActive,_temporalReversed;
     float _jitterX,_jitterY;
@@ -1252,6 +1254,9 @@ static _Atomic unsigned airUiScanoutTraceBudget;
             }
         } else if (![self submit:commands retaining:pins error:error]) return G3_FLIP_FAILED;
     }
+#if defined(G3_HOST_EOP_PROBE) && G3_PLAY_ASPECT
+    const double copyDone=_graphDisplay && sceneView && _temporal->pending.reset ? CACurrentMediaTime() : 0;
+#endif
 #if TARGET_OS_IOS && defined(GOW3_IOS_PLAY)
     const uint64_t sourceAfter=trackSource ?
         atomic_load_explicit(&pacing->slotWriter[index],memory_order_acquire) : 0;
@@ -1332,10 +1337,13 @@ static _Atomic unsigned airUiScanoutTraceBudget;
                     sceneView ? scene->frame : 0ull,sceneView && scene->depth!=nil,
                     temporalReset,sceneView && picture->spatialAfterTemporal,
                     sceneView ? (unsigned)_temporal->completed.path : 0u);
-            if (temporalReset)
+            if (temporalReset) {
+                fprintf(stderr,"[graph-copy] %llu %.9f %.9f %.9f\n",ticket,
+                        _temporal->completed.time,copyDone,CACurrentMediaTime());
                 fprintf(stderr,"[graph-reset] %llu %lu %lu %lu %lu\n",ticket,
                         (unsigned long)sceneView.width,(unsigned long)sceneView.height,
                         (unsigned long)picture->enhanced.width,(unsigned long)picture->enhanced.height);
+            }
         }
 #endif
         if (!(v->published%60))

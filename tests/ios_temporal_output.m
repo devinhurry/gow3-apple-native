@@ -208,7 +208,14 @@ static void sequence(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrar
     unsigned width=target.width;
     G3UpscalePlan plan=g3UpscalePlan(mode,input.width,input.height,target.width,target.height);
     NSError *error=nil;
-    id<MTL4FXTemporalScaler> scaler=g3TemporalScaler(device,compiler,input,plan.temporal,&error);
+    id<MTL4FXTemporalScaler> scaler=nil;
+    if (g3RGExecuting(graphMode)) {
+        G3TemporalPreparation *job=g3PrepareTemporal(device,input,plan.temporal);
+        assert(!dispatch_group_wait(job->group,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC)));
+        G3TemporalPreparation *ready=nil;
+        assert(g3PollTemporal(&job,&ready,&error) && !job && ready && !error);
+        scaler=ready->scaler;
+    } else scaler=g3TemporalScaler(device,compiler,input,plan.temporal,&error);
     assert(g3TemporalMatches(scaler,input,plan.temporal));
     assert(!g3TemporalMatches(scaler,(G3PlayExtent){input.width-1,input.height},plan.temporal));
     assert(!g3TemporalMatches(scaler,input,(G3PlayExtent){plan.temporal.width+1,plan.temporal.height}));
@@ -441,6 +448,15 @@ int main(int argc,char **argv) { @autoreleasepool {
     id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&error];
     id<MTLLibrary> lib=[device newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&error];
     assert(compiler && lib);
+    G3TemporalPreparation *pending=[G3TemporalPreparation new], *ready=nil;
+    pending->group=dispatch_group_create();
+    dispatch_group_enter(pending->group);
+    assert(g3PollTemporal(&pending,&ready,&error) && pending && !ready && !error);
+    NSError *failure=[NSError errorWithDomain:@"test" code:1 userInfo:nil];
+    pending->failure=failure;
+    dispatch_group_leave(pending->group);
+    assert(!g3PollTemporal(&pending,&ready,&error) && !pending && !ready && error==failure);
+    error=nil;
     // The 1080p iPhone Air drawable has an odd width. Spatial's rounded
     // intermediate width (2346) must never be the temporal cache key.
     G3PlayExtent air={1564,720},output={2345,1080};
@@ -476,8 +492,11 @@ int main(int argc,char **argv) { @autoreleasepool {
     for (unsigned width=480;width<=800;width+=160)
         exercise(device,compiler,lib,G3UpscaleHybrid,small,(G3PlayExtent){width,width*3/5});
     exercise(device,compiler,lib,G3UpscaleTemporal,small,(G3PlayExtent){800,480});
+    for (unsigned i=0;i<3;i++)
+        exercise(device,compiler,lib,G3UpscaleTemporal,i==1 ? (G3PlayExtent){1280,828} : (G3PlayExtent){960,620},
+                 (G3PlayExtent){1672,1080});
     privateScene=YES;
     exercise(device,compiler,lib,G3UpscaleTemporal,small,(G3PlayExtent){480,288});
     fprintf(stderr,"temporal planes compared=%u unequal=%u\n",compared,unequal);
-    assert(compared==(fullAudit ? 144u : 132u) && !unequal);
+    assert(compared==(fullAudit ? 216u : 198u) && !unequal);
 }}

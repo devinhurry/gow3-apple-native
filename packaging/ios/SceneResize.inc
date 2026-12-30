@@ -181,12 +181,6 @@
     const G3SceneRequest pendingRequest=atomic_load(&_requestedScene);
     const G3PlayExtent limit=sceneLimit(pendingRequest);
     if (!limit.width || !_guestSize.width) return YES;
-    if (!g3SameSize(_picture,pendingRequest.picture)) {
-        _picture=pendingRequest.picture;
-        g3PublishProjection(_picture);
-        g3RenderLog("Play projection %ux%u VideoOut %ux%u",_picture.width,_picture.height,
-                    _guestSize.width,_guestSize.height);
-    }
     G3PlayExtent next;
     if (pendingRequest.adaptive) {
         if (!_adaptiveScene.preset) [_replay setSceneTiming:YES];
@@ -202,8 +196,37 @@
         }
         next=limit;
     }
-    if (!next.width || g3SameSize(next,_scene)) return YES;
+    // Poll only at scene boundaries. Keep rendering the current scene until
+    // the exact requested scaler is ready, including during adaptive changes.
+    G3TemporalPreparation *ready=nil;
+    if (!g3PollTemporal(&_buildingTemporal,&ready,error)) return NO;
+    BOOL resize=next.width && !g3SameSize(next,_scene);
+    id<MTL4FXTemporalScaler> prepared=nil;
+    if (resize && _displayRing && g3RGExecuting(_graph.mode)) {
+        G3PlayExtent target=g3UnpackScene(atomic_load(&_outputPixels));
+        G3PlayExtent size=g3UpscalePlan(self.upscaleMode,next.width,next.height,target.width,target.height).temporal;
+        if (size.width) {
+            // Only the latest request may commit. Never queue additional
+            // builds behind one that may already be obsolete.
+            if (_buildingTemporal) return YES;
+            if (!ready || !g3TemporalMatches(ready->scaler,next,size)) {
+                double start=g3RenderFlag("G3_GRAPH_DISPLAY") ? CACurrentMediaTime() : 0;
+                _buildingTemporal=g3PrepareTemporal(_device,next,size);
+                _buildingTemporal->queuedAt=start;
+                return YES;
+            }
+            prepared=ready->scaler;
+        }
+    }
+    if (!g3SameSize(_picture,pendingRequest.picture)) {
+        _picture=pendingRequest.picture;
+        g3PublishProjection(_picture);
+        g3RenderLog("Play projection %ux%u VideoOut %ux%u",_picture.width,_picture.height,
+                    _guestSize.width,_guestSize.height);
+    }
+    if (!resize) return YES;
     if (_pass || _pendingDepth || _ps4ComputeEncoder) return NO;
+    const double migrationStart=g3RenderFlag("G3_GRAPH_DISPLAY") ? CACurrentMediaTime() : 0;
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *pending=[NSMutableDictionary dictionary];
     NSMapTable *roots=[NSMapTable strongToStrongObjectsMapTable];
     for (uint32_t i=0;i<_surfaceMap.cap;++i) {
@@ -232,7 +255,9 @@
         video[i]=[self migrateSceneTexture:old to:next error:error];
         if (!video[i]) return NO;
     }
+    const double drainStart=migrationStart ? CACurrentMediaTime() : 0;
     if (![self drain:error]) return NO;
+    const double drained=migrationStart ? CACurrentMediaTime() : 0;
     for (unsigned i=0;i<16;i++) {
         // At native size the game writes the logical texture directly.
         // Revoke the completed resolve before installing any new writer.
@@ -250,8 +275,11 @@
     _depthResolve.source=nil;
     _depthPlane=nil;
     _maskPlane=nil;
+    _sceneScaler=prepared;
     _scene=next;
     atomic_store(&_publishedScene,g3PackScene(next));
+    if (migrationStart) g3RenderLog("[graph-migrate] %u %u %.9f %.9f %.9f %.9f %.9f",
+        next.width,next.height,prepared ? ready->queuedAt : migrationStart,migrationStart,drainStart,drained,CACurrentMediaTime());
     g3RenderLog("Metal 4 scene %ux%u logical %ux%u migrated=%lu",next.width,next.height,
         _guestSize.width,_guestSize.height,(unsigned long)pending.count);
     return YES;

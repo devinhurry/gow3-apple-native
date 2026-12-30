@@ -118,6 +118,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLDepthStencilState> _resizeDepth;
     BOOL _temporalActive, _temporalReversed;
     G3PlayExtent _picture;
+    id<MTL4FXTemporalScaler> _sceneScaler;
     uint64_t _sceneFrame;
     float _jitterX, _jitterY;
     id<MTLTexture> _temporalZ;
@@ -274,7 +275,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
         ++_sceneFrame;
         for (unsigned i=0;i<2;i++) CHECK([self recordTemporalSource:logical logical:logical writes:writes error:&error]);
         G3TemporalSource *image=writes.temporal;
-        CHECK(image && image->depth && image->depthSource==_temporalZ && image->frame==_sceneFrame);
+        CHECK(image && !image->prepared && image->depth && image->depthSource==_temporalZ && image->frame==_sceneFrame);
         CHECK(_graph.stats.kinds[G3RGTemporalDepth]==before+k+1 && _graph.stats.temporalDepthHits==hits+(k!=0));
         [_replay.residency addAllocation:buf];
         check=[_replay.commands computeCommandEncoder];

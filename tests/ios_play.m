@@ -961,6 +961,10 @@ static int runWindow(G3Screen *screen,NSDictionary *pins,const char **argv) {
     if (!benchmark) [app activate];
     puts("Mac controls: WASD left stick; arrows D-pad; I/J/K/L triangle/square/cross/circle; Q/E L1/R1; U/O L2/R2; Z/X L3/R3; Return or Escape Options; Tab touchpad; keypad 8/2/4/6 right stick; F toggles FPS HUD; Cmd-R changes scene size; Cmd-W closes.");
 #if G3_PLAY_ASPECT
+    // AppKit may constrain the initial content rect when ordering the
+    // window. Prepare MetalFX with the same projection as the first draw.
+    [host.view layoutSubtreeIfNeeded];
+    if (!changeScene(screen,host.view.bounds.size,hostScene)) return 2;
     CGSize launchPixels=g3OutputPixels(host.view.bounds.size,G3OutputDefaultHeight,1);
 #endif
     __block int exitCode=5;

@@ -210,7 +210,12 @@ typedef BOOL (^G3FGSubmit)(id<MTLTexture>,id<MTLTexture>,id<CAMetalDrawable>,G3F
         bool idle=false;
         if (atomic_compare_exchange_strong(&_slots[i]->busy,&idle,true)) { s=_slots[i]; break; }
     }
-    if (!s) return YES; // Bounded shedding. The ticket gap invalidates history.
+    if (!s) {
+        // Bounded shedding. Distinguish occupied slots from a publication
+        // the display thread never saw. The ticket gap invalidates history.
+        if (traceFlow) g3RenderLog("[graph-busy] %llu",picture);
+        return YES;
+    }
     G3FGJob *job=[G3FGJob new];
     job->slot=s; job->ticket=picture; job->time=time; job->interval=_interval;
     job->interpolate=interpolate;

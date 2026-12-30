@@ -399,6 +399,75 @@ def presentation_statistics(lines, expected):
             "note": "Drawable callbacks delivered during the sampled outputs. Display events may repeat images."}
 
 
+def scene_switch_timings(lines, transitions):
+    """Measure each verified reset by scene and ticket, independently of callback arrival order."""
+    migrations, scalers, copies, scenes, shown = [], {}, {}, {}, []
+    wanted = {row["picture"] for row in transitions}
+
+    def insert(records, key, value):
+        if key in records:
+            raise ValueError("duplicate scene timing")
+        records[key] = value
+
+    for line in lines:
+        if line.startswith("[graph-migrate] "):
+            fields = line.split()[1:]
+            migrations.append((list(map(int, fields[:2])), list(map(float, fields[2:]))))
+        elif line.startswith("[graph-scaler] "):
+            fields = line.split()[1:]
+            insert(scalers, int(fields[0]), (list(map(int, fields[1:6])), list(map(float, fields[6:]))))
+        elif line.startswith("[graph-copy] "):
+            fields = line.split()[1:]
+            insert(copies, int(fields[0]), list(map(float, fields[1:])))
+        elif line.startswith("[graph-source] "):
+            _, picture, _, scene, _, reset, _, _ = map(int, line.split()[1:])
+            if picture in wanted and reset == 1:
+                insert(scenes, picture, scene)
+        elif line.startswith("Mac presentation at "):
+            match = PRESENTED.fullmatch(line.strip())
+            if match and match[3] and float(match[2]) > 0:
+                shown.append((float(match[2]), int(match[3]), int(match[4])))
+    if len(migrations) != 2 or len(wanted) != 2 or len(transitions) != 2:
+        raise ValueError("missing scene switch timings")
+    shown.sort()
+    result = []
+    for change, (source, migration) in zip(transitions, migrations):
+        pic = change["picture"]
+        dims, scaler = scalers.get(scenes.get(pic), (None, []))
+        copy = copies.get(pic, [])
+        index = next((i for i, (_, p, prev) in enumerate(shown) if p == pic and not prev), None)
+        if (source != change["source"] or dims != source + change["target"] + [1] or index is None
+                or (len(migration), len(scaler), len(copy)) != (5, 4, 3)):
+            raise ValueError("missing or mismatched scene timing")
+        present = shown[index][0]
+        times = migration + scaler + copy + [present]
+        if any(not math.isfinite(t) or t <= 0 for t in times) or times != sorted(times):
+            raise ValueError("invalid scene timing order")
+        queued, start, wait, drained, migrated = migration
+        setup, detached, scaled, ready = scaler
+        encoded, feedback, published = copy
+        # Count all intervals ending during preparation, including the one
+        # that straddles the request. A short final gap can hide earlier stalls.
+        def intervals(originals_only):
+            stamps = [t for t, _, prev in shown[:index+1] if not originals_only or not prev]
+            if stamps[0] >= queued:
+                raise ValueError("missing pre-switch presentation")
+            return [1000*(right-left) for left, right in zip(stamps, stamps[1:]) if right >= queued]
+
+        displayed = intervals(False)
+        originals = intervals(True)
+        result.append(dict(picture=pic, prepare_to_migration_ms=1000*(start-queued),
+                           peak_present_gap_ms=max(displayed), peak_original_gap_ms=max(originals),
+                           intervening_originals=len(originals)-1,
+                           prepare_to_present_ms=1000*(present-queued),
+                           migration_ms=1000*(migrated-start), drain_ms=1000*(drained-wait),
+                           detach_ms=1000*(detached-setup), replace_scaler_ms=1000*(scaled-detached),
+                           create_resources_ms=1000*(ready-scaled), encode_feedback_ms=1000*(feedback-encoded),
+                           feedback_to_publish_ms=1000*(published-feedback), publish_to_present_ms=1000*(present-published),
+                           prior_present_gap_ms=displayed[-1]))
+    return result
+
+
 def display_graph_receipt(lines, expected, upscale, generate, switch=None):
     """Join confirmed drawable inputs to completed ring copies and observed guest flips."""
     if not expected:
@@ -406,7 +475,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
     first, last = min(expected)-59, max(expected)
     sources, flips, matches, callbacks = {}, {}, Counter(), []
     resets, flows, requests, migrations = {}, {}, [], []
-    registrations, reseeded = set(), set()
+    registrations, reseeded, busy = set(), set(), set()
     for line in lines:
         if line.startswith("[graph-source] "):
             flip, picture, slot, scene, depth, reset, spatial, path = map(int, line.split()[1:])
@@ -430,6 +499,11 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
             if not generate or picture in flows or reset not in (0, 1) or (reset and previous):
                 raise ValueError("invalid frame generation operation")
             flows[picture] = (previous, history, reset)
+        elif line.startswith("[graph-busy] "):
+            picture = int(line.split(maxsplit=1)[1])
+            if not generate or picture in busy:
+                raise ValueError("invalid occupied frame generation slot report")
+            busy.add(picture)
         elif line.startswith("[graph-reseed] "):
             picture = int(line.split(maxsplit=1)[1])
             if picture in reseeded:
@@ -491,6 +565,8 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
                 len({bool(sources[p][2]) for p in (picture, previous, history)}) != 1):
             raise ValueError("invalid interpolation history")
 
+    if any(pic not in sources or pic in flows for pic in busy):
+        raise ValueError("occupied slots contradict flow capture")
     if any(pic not in resets or flows.get(pic) != (0, 0, 1) for pic in reseeded):
         raise ValueError("clock restarted outside an encoded temporal reset")
     originals, pairs, shown = set(), set(), []
@@ -574,7 +650,7 @@ def display_graph_receipt(lines, expected, upscale, generate, switch=None):
                 all_shared_resets=len(resets.keys() & flows.keys()), all_reseeded=len(reseeded),
                 all_encoded_pairs=sum(bool(v[0]) for v in flows.values()),
                 original_first=begin, original_last=end, original_gaps=len(gaps),
-                gaps_with_flow=len(gaps & flows.keys()),
+                gaps_with_flow=len(gaps & flows.keys()), gaps_busy=len(gaps & busy), all_busy=len(busy),
                 originals=len(shown)-len(pairs), distinct_originals=len(originals),
                 generated=len(pairs), direct_originals=counts["direct_originals"],
                 direct_pairs=counts["direct_pairs"], temporal=counts["temporal"], depth=counts["depth"],
@@ -1790,9 +1866,9 @@ def run_connected(args, sender, receiver, *, probe_library=None):
         if args.graph_upscale:
             markers = [b"[graph-source]", b"[graph-reset]"]
             if args.frame_generation:
-                markers.extend((b"[graph-flow]", b"[graph-reseed]"))
+                markers.extend((b"[graph-flow]", b"[graph-reseed]", b"[graph-busy]"))
             if args.graph_switch_height:
-                markers.append(b"G3_TEST_SCENE_SWITCH")
+                markers.extend((b"G3_TEST_SCENE_SWITCH", b"[graph-migrate]", b"[graph-scaler]", b"[graph-copy]"))
                 env["G3_TEST_SCENE_SWITCH"] = "1"
             image = binary.read_bytes()
             if not all(marker in image for marker in markers):
@@ -2072,6 +2148,9 @@ def run_connected(args, sender, receiver, *, probe_library=None):
             receipt = display_graph_receipt(stream, expected_frames(control.anchor), args.graph_upscale,
                                             args.frame_generation,
                                             (args.graph_height, args.graph_switch_height) if args.graph_switch_height else None)
+            if args.graph_switch_height:
+                stream.seek(0)
+                result["scene_switch_timings"] = scene_switch_timings(stream, receipt["transitions"])
         if (receipt["callbacks"] != result["display"]["callbacks"] or
                 receipt["originals"] + receipt["generated"] != result["display"]["confirmed"] or
                 bool(receipt["depth"]) != bool(result["render_graph"]["temporal_depth"])):
