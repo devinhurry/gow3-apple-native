@@ -2,6 +2,7 @@
 #pragma once
 #include <TargetConditionals.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include "GnmStop.h"
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
 // Log only fixed diagnostic text, states and numeric status codes, not
@@ -19,5 +20,7 @@ void g3_mobile_log_guest_stop(const char *reason);
 void g3_mobile_log_gnm_stop(const G3GnmStop *stop,const char *reason,uint64_t replaySequence);
 // Complete fixed-format host summary ONLY; never pass a stdio/guest line.
 void g3_mobile_log_summary(const char *line);
+struct G3RenderGraph;
+bool g3_mobile_log_graph(const struct G3RenderGraph *graph,uint64_t delivered,bool final);
 void g3_mobile_log(const char *format, ...) __attribute__((format(printf,1,2)));
 #endif

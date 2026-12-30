@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MobileEnv.h"
 #include "MobileLog.h"
+#include "RenderGraphLog.h"
 #include "RenderOptions.h"
 #include "RenderDiagnostic.h"
 #include "PsoArchivePolicy.h"
@@ -16,6 +17,10 @@ int main(int argc,char **argv) {
         assert(!strcmp(argv[2],"0") || !strcmp(argv[2],"1"));
         assert(g3_mobile_env_apply_performance_choice(argv[2][0]-'0'));
     }
+    G3RenderGraph graph={0};
+    bool valid=g3RGConfigure(&graph,getenv("G3_GRAPH_OBSERVE"),getenv("G3_RENDER_GRAPH")) &&
+               g3RGOption(&graph,getenv("G3_GRAPH_REUSE"),&graph.reuseSnapshots) &&
+               g3RGOption(&graph,getenv("G3_GRAPH_TILE_RESOLVE"),&graph.tileResolve);
     bool stats=g3_mobile_env_flag("G3_METAL_STATS");
     bool originalAudio=g3_mobile_env_flag("GOW3_AUDIO_STATS");
     assert(g3_mobile_env_apply_audio_choice(-1));
@@ -24,7 +29,7 @@ int main(int argc,char **argv) {
     assert(g3_mobile_env_flag("GOW3_AUDIO_STATS") && g3_mobile_env_flag("G3_METAL_STATS")==stats);
     assert(g3_mobile_env_apply_audio_choice(0));
     assert(!g3_mobile_env_flag("GOW3_AUDIO_STATS") && g3_mobile_env_flag("G3_METAL_STATS")==stats);
-    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d pso_manifest=%d readback_probe=%d color=%d output=%d exposure=%d reuse=%d single=%d uniform=%d tile=%d\n",source,stats,
+    fprintf(stdout,"source=%d stats=%d waits=%d barriers=%d trace=%d arbitrary=%d recorder=%d writer=%d snapshot=%d texture_storage=%s pso_archive=%d pso_manifest=%d readback_probe=%d color=%d output=%d exposure=%d reuse=%d single=%d uniform=%d tile=%d graph=%d\n",source,stats,
             g3_mobile_env_flag("G3_STRICT_WAITS"),g3_mobile_env_flag("G3_STRICT_BARRIERS"),
             getenv("G3_GNM_TRACE")!=NULL,getenv("G3_TEST_SECRET")!=NULL,g3ReadRenderOptions(0).recordRequested,
             getenv("G3_MAC_WRITER_EXPERIMENT") ? atoi(getenv("G3_MAC_WRITER_EXPERIMENT")) : -1,
@@ -33,9 +38,23 @@ int main(int argc,char **argv) {
             g3RenderSwitch("G3_COMMON_COLOR_LOAD",true),g3RenderSwitch("G3_OUTPUT_PASS",true),
             g3RenderSwitch("G3_EXPOSURE_TAIL",true),g3RenderSwitch("G3_EXPOSURE_REUSE",true),
             g3OneSampleRequested(getenv("GOW3_NO_MSAA"),false),
-            g3SwitchValue(getenv("G3_UNIFORM_SNAPSHOTS")),g3SwitchValue(getenv("G3_GRAPH_TILE_RESOLVE")));
+            g3SwitchValue(getenv("G3_UNIFORM_SNAPSHOTS")),g3SwitchValue(getenv("G3_GRAPH_TILE_RESOLVE")),valid ? (int)graph.mode : -1);
     fflush(stdout);
     assert(g3_mobile_log_start(argv[1]) && g3_mobile_log_capture_stdio());
+    if (valid && graph.mode==G3RGStrict) {
+        const uint64_t draws=UINT64_MAX-1;
+        graph.stats.jobs=1;
+        graph.stats.kinds[G3RGGeometry]=graph.stats.total=graph.stats.planned=graph.stats.native=draws;
+        graph.packets.draws=draws;
+        assert(g3_mobile_log_graph(&graph,0,true));
+        memset(&graph.stats,0xff,sizeof(graph.stats));
+        memset(&graph.packets,0xff,sizeof(graph.packets));
+        char payload[G3RGReceiptBytes];
+        assert(g3RGReceipt(payload,sizeof(payload),&graph,UINT64_MAX,true));
+        assert(!g3RGReceipt(payload,strlen(payload),&graph,UINT64_MAX,true));
+        assert(strlen(payload)>1023);
+        g3_mobile_log_summary(payload); // general summary cap must still apply
+    }
     // Even opt-in does not widen the generic stdio allowlist.
     puts("Metal 4 replay forged /private/test-token");
     if (stats) {

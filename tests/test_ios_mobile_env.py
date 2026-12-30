@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from mac_battle import render_graph_receipt
+
 TESTS = Path(__file__).resolve().parent
 
 
@@ -24,13 +26,16 @@ class MobileEnv(unittest.TestCase):
             opt = doc / "env.txt"
             base = {k: v for k, v in os.environ.items() if not k.startswith("G3_") and k not in ("DM_NVN_ENC_THREAD", "GOW3_NO_MSAA")}
 
-            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, output=1, exposure=1, reuse=1, single=0, uniform=-1, tile=-1, choice=None, **overrides):
+            def run(expected, origin=None, recorder=1, writer=-1, snapshot=-1, texture_storage="unset", pso_archive=0, pso_manifest=0, readback_probe=0, color=1, output=1, exposure=1, reuse=1, single=0, uniform=-1, tile=-1, graph=0, choice=None, **overrides):
                 args = [fixture, doc] + ([] if choice is None else [str(choice)])
                 result = subprocess.run(args, env=base | overrides, capture_output=True,
                                         text=True, timeout=3, check=True)
-                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} pso_manifest={pso_manifest} readback_probe={readback_probe} color={color} output={output} exposure={exposure} reuse={reuse} single={single} uniform={uniform} tile={tile}")
+                self.assertEqual(result.stdout.strip(), f"{expected} recorder={recorder} writer={writer} snapshot={snapshot} texture_storage={texture_storage} pso_archive={pso_archive} pso_manifest={pso_manifest} readback_probe={readback_probe} color={color} output={output} exposure={exposure} reuse={reuse} single={single} uniform={uniform} tile={tile} graph={graph}")
                 log = (doc / "log.txt").read_text()
-                if origin:
+                if graph == 3:
+                    self.assertEqual(len(log.splitlines()), 1)
+                    self.assertEqual(render_graph_receipt(log.splitlines(), "strict")["native"], 2**64-2)
+                elif origin:
                     self.assertIn(f"Metal 4 replay diagnostics enabled ({origin})", log)
                     self.assertIn("GNM worker CPU 3.50 ms/job over last 60 submissions", log)
                     self.assertIn("target=1.0/60.00", log)
@@ -43,7 +48,20 @@ class MobileEnv(unittest.TestCase):
             off = "source=0 stats=0 waits=0 barriers=0 trace=0 arbitrary=0"
             run(off)
             opt.write_text("G3_GRAPH_TILE_RESOLVE=1\n")
-            run(off, tile=1)
+            run(off, tile=1, graph=-1) # tile outside graph execution
+            opt.write_text("G3_RENDER_GRAPH=strict\nG3_GRAPH_REUSE=1\nG3_GRAPH_TILE_RESOLVE=1\n")
+            run(off, tile=1, graph=3)
+            run(off, tile=1, graph=2, G3_RENDER_GRAPH="1")
+            run(off, tile=1, graph=-1, G3_GRAPH_OBSERVE="1")
+            opt.write_text("G3_RENDER_GRAPH=0\nG3_GRAPH_OBSERVE=1\n")
+            run(off, graph=1)
+            for key in ("G3_RENDER_GRAPH", "G3_GRAPH_OBSERVE", "G3_GRAPH_REUSE", "G3_GRAPH_TILE_RESOLVE"):
+                opt.write_text(key + "=bogus\n")
+                run(off, graph=-1)
+            opt.write_text("G3_RENDER_GRAPH=strict\nG3_METAL_STATS=strict\n")
+            run(off, graph=3)
+            run(off, G3_RENDER_GRAPH="0")
+            opt.write_text("G3_GRAPH_TILE_RESOLVE=1\n")
             run(off, tile=0, G3_GRAPH_TILE_RESOLVE="0")
             opt.write_text("G3_UNIFORM_SNAPSHOTS=0\n")
             run(off, uniform=0)

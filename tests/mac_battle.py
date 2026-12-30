@@ -1302,6 +1302,8 @@ def render_graph_receipt(lines, mode, *, control=None, readback=False):
                  "dispatch_packets empty_dispatch dma_packets empty_dma no_work jobs final".split())
     previous = None
     for line in lines:
+        if line[21:].startswith("render-graph ") and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ", line[:21]):
+            line = line[21:]  # MobileLog writes exactly one UTC timestamp per host record.
         if not line.startswith("render-graph "):
             continue
         row = dict((k, int(v)) for k, v in (item.split("=") for item in line.split()[1:]))

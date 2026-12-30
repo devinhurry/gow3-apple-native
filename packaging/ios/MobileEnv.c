@@ -57,7 +57,16 @@ G3EnvSource g3_mobile_env_load(const char *documents) {
                         char *value=strchr(line,'=');
                         if (!value) continue;
                         *value++=0;
-                        if (g3SwitchValue(value)<0) continue;
+                        if (g3SwitchValue(value)<0) {
+                            // Only the graph mode accepts a non-boolean token.
+                            // A malformed graph setting must reach the shared
+                            // validator, without exporting arbitrary file text.
+                            if (!strcmp(line,"G3_RENDER_GRAPH")) {
+                                if (strcmp(value,"strict")) value="";
+                            } else if (!strcmp(line,"G3_GRAPH_OBSERVE") || !strcmp(line,"G3_GRAPH_REUSE") ||
+                                       !strcmp(line,"G3_GRAPH_TILE_RESOLVE")) value="";
+                            else continue;
+                        }
                         for (unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
                             if (!strcmp(line,keys[i])) { (void)setenv(keys[i],value,0); break; }
                     }

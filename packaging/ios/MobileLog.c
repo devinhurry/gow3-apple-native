@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "MobileLog.h"
 #if TARGET_OS_IOS || defined(G3_MOBILE_TEST)
+#include "RenderGraphLog.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -123,15 +124,15 @@ bool g3_mobile_log_start(const char *documents) {
     return ok;
 }
 
-static void writeMessage(const char *message) {
-    char line[SUMMARY_LIMIT+40];
+static bool writeMessage(const char *message) {
+    char line[G3RGReceiptBytes+40];
     time_t wall=time(NULL);
     struct tm utc;
-    if (!gmtime_r(&wall,&utc)) return;
+    if (!gmtime_r(&wall,&utc)) return false;
     char date[32];
-    if (!strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc)) return;
+    if (!strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc)) return false;
     int n=snprintf(line,sizeof(line),"%s %s\n",date,message);
-    if (n<=0 || (size_t)n>=sizeof(line)) return;
+    if (n<=0 || (size_t)n>=sizeof(line)) return false;
     if (logfd>=0 && (size+n<=LIMIT-FATAL_RESERVE || rotate())) {
         size_t sent=0;
         while (sent<(size_t)n) {
@@ -141,7 +142,20 @@ static void writeMessage(const char *message) {
             sent+=(size_t)r;
         }
         size+=sent;
+        return sent==(size_t)n;
     }
+    return false;
+}
+
+// Only the typed graph writer may exceed the ordinary summary limit.
+// Never admit arbitrary stdio lines or user-supplied text here.
+bool g3_mobile_log_graph(const G3RenderGraph *graph,uint64_t delivered,bool final) {
+    char line[G3RGReceiptBytes];
+    if (!g3RGReceipt(line,sizeof(line),graph,delivered,final)) return false;
+    pthread_mutex_lock(&lock);
+    bool ok=writeMessage(line);
+    pthread_mutex_unlock(&lock);
+    return ok;
 }
 
 void g3_mobile_log_summary(const char *line) {
