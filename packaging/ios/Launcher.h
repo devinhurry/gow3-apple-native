@@ -362,7 +362,9 @@ static CAGradientLayer *g3WarningGradient(UIColor *side, UIColor *center, CGFloa
     if (sender==_graphics && self.returnToGame) _foot.text=@"画面设置立即生效。补帧开启时使用独立缓冲。";
     else if (sender==_input) _foot.text=@"触觉反馈仅用于虚拟按键，设为 0% 可关闭。";
     else if (sender==_general) _foot.text=nil;
-    else if (sender==_effects) _foot.text=@"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
+    else if (sender==_effects) _foot.text=self.returnToGame ?
+        @"暗部增强和调色在返回游戏时生效，其他选项下次启动时生效。" :
+        @"1× 可减轻 GPU 负担，边缘锯齿更明显。下次启动游戏时生效。";
     else if (sender==_diagnostics) _foot.text=@"下次启动游戏时记录到 log.txt";
     else _foot.text=@"选择 60 FPS 或以下的固定帧率即可开启补帧。";
     _display.contentOffset=CGPointZero;

@@ -28,16 +28,38 @@ kernel void g3_predicate_indexed(device uint *batch [[buffer(0)]],
     if ((count.x|count.y)==0) row[1]=0;
 }
 
+// Work on display codes after guest gamma. A common RGB gain keeps hue
+// and leaves black and any pixel with a channel >= 80% alone. The peak
+// response m*(1 + boost*(1 - m/.8)^3) is monotone for all four levels.
+static inline float4 g3_display_color(float4 v,float4 settings) {
+    float3 rgb=pow(max(v.rgb,0.f),float3(settings.x));
+    float peak=max(rgb.r,max(rgb.g,rgb.b));
+    float w=max(1.f-1.25f*peak,0.f);
+    rgb*=1.f+settings.y*w*w*w;
+    if (settings.z!=1.f) rgb=(rgb-.5f)*settings.z+.5f;
+    if (settings.w!=1.f) {
+        float gray=dot(rgb,float3(.2126f,.7152f,.0722f));
+        rgb=mix(float3(gray),rgb,settings.w);
+    }
+    return float4(saturate(rgb),v.a);
+}
+
+// Embedded in Play so existing external graphics images stay usable.
+kernel void g3_video_color(texture2d<float,access::read> scene [[texture(0)]],
+                           texture2d<float,access::write> output [[texture(1)]],
+                           constant float4 &settings [[buffer(0)]],uint2 p [[thread_position_in_grid]]) {
+    output.write(g3_display_color(scene.read(p),settings),p);
+}
+
 // The scene is the original unorm VideoOut view, before its fixed-size
 // resolve. Menus and decoded movie frames without geometry are one plane.
 kernel void g3_temporal_inputs(texture2d<float,access::read> scene [[texture(0)]],
                                texture2d<float,access::read> plane [[texture(1)]],
                                texture2d<float,access::write> color [[texture(2)]],
                                texture2d<float,access::write> depth [[texture(3)]],
-                               constant float4 &params [[buffer(0)]],uint2 p [[thread_position_in_grid]]) {
-    float4 v=scene.read(p);
-    color.write(float4(pow(max(v.rgb,0.f),float3(params.x)),v.a),p);
-    depth.write(params.y ? plane.read(p) : float4(1),p);
+                               constant float4 *params [[buffer(0)]],uint2 p [[thread_position_in_grid]]) {
+    color.write(g3_display_color(scene.read(p),params[0]),p);
+    depth.write(params[1].x ? plane.read(p) : float4(1),p);
 }
 
 // The matcher measures current-to-previous displacement in quarter-size

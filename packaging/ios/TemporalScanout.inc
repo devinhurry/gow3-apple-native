@@ -73,7 +73,7 @@
 // Advance history on the original VideoOut copy only. Display callbacks,
 // framegen captures and repeated presentation of a drawable never advance it.
 - (BOOL)encodeTemporal:(G3TemporalSource *)scene logical:(id<MTLTexture>)logical picture:(G3Picture *)picture
-              commands:(id<MTL4CommandBuffer>)cb gamma:(float)gamma view:(id<MTLTexture> *)view error:(NSError **)error {
+              commands:(id<MTL4CommandBuffer>)cb settings:(G3VideoColor)settings view:(id<MTLTexture> *)view error:(NSError **)error {
     id<MTLTexture> color=scene ? (scene->color ?: logical) : nil;
     G3PlayExtent output=g3UnpackScene(atomic_load(&_outputPixels));
     G3UpscalePlan plan=g3UpscalePlan(self.upscaleMode,color.width,color.height,output.width,output.height);
@@ -102,5 +102,5 @@
         picture->enhanced=g3FXTexture(_device,_temporalScaler.outputTextureFormat,size,_temporalScaler.outputTextureUsage);
     picture->spatialAfterTemporal=plan.spatial;
     *view=g3BGR(color,MTLPixelFormatBGRA8Unorm);
-    return g3TemporalEncode(_temporal,cb,scene,*view,picture->enhanced,gamma,CACurrentMediaTime(),error);
+    return g3TemporalEncode(_temporal,cb,scene,*view,picture->enhanced,settings,CACurrentMediaTime(),error);
 }

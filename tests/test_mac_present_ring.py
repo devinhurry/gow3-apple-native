@@ -24,7 +24,14 @@ class MacPresentRing(unittest.TestCase):
                 ROOT / "packaging/ios/MobileLog.c", "-framework", "Foundation",
                 "-framework", "Metal", "-o", binary,
             ], check=True, timeout=60)
-            result = subprocess.run([binary], text=True, capture_output=True, timeout=30)
+            libraries = []
+            for source in ("Video", "DepthOnly"):
+                library = Path(tmp) / (source + ".metallib")
+                subprocess.run(["xcrun", "--sdk", "macosx", "metal", "-target", "air64-apple-macos26.0",
+                                "-std=metal4.0", ROOT / "packaging/ios" / (source + ".metal"),
+                                "-o", library], check=True, timeout=60)
+                libraries.append(library)
+            result = subprocess.run([binary, *libraries], text=True, capture_output=True, timeout=30)
             if result.returncode == 77:
                 self.skipTest(result.stderr.strip())
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

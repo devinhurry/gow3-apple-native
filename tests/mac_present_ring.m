@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import "PresentRing.h"
 #import "MetalSubmit.h"
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -220,17 +221,17 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK(isFilled(outputs[0],values[0]) && isFilled(outputs[1],values[0]));
     CHECK(isFilled(first->tex,values[3]) && isFilled(second->tex,values[1]) &&
           isFilled(third->tex,values[2]));
-    CHECK(g3PictureBindings(first,sources[0],1.0f,&error));
+    CHECK(g3PictureBindings(first,sources[0],g3VideoColor(1.0f,NULL),&error));
     id<MTL4ArgumentTable> args=first->args;
     id<MTLResidencySet> set=first->resident;
-    id<MTLBuffer> exponent=first->exponent;
-    CHECK(args && set && exponent && first->view==sources[0]);
-    CHECK(g3PictureBindings(first,sources[0],0.75f,&error));
-    CHECK(args==first->args && first->resident==set && first->exponent==exponent);
-    CHECK(*(float *)exponent.contents==0.75f);
-    CHECK(g3PictureBindings(second,sources[1],1.25f,&error));
-    CHECK(second->args!=args && second->exponent!=exponent && *(float *)exponent.contents==0.75f);
-    CHECK(g3PictureBindings(first,sources[2],1.0f,&error));
+    id<MTLBuffer> colorBuffer=first->colorBuffer;
+    CHECK(args && set && colorBuffer && first->view==sources[0]);
+    CHECK(g3PictureBindings(first,sources[0],g3VideoColor(0.75f,NULL),&error));
+    CHECK(args==first->args && first->resident==set && first->colorBuffer==colorBuffer);
+    CHECK(*(float *)colorBuffer.contents==0.75f);
+    CHECK(g3PictureBindings(second,sources[1],g3VideoColor(1.25f,NULL),&error));
+    CHECK(second->args!=args && second->colorBuffer!=colorBuffer && *(float *)colorBuffer.contents==0.75f);
+    CHECK(g3PictureBindings(first,sources[2],g3VideoColor(1.0f,NULL),&error));
     CHECK(first->view==sources[2] && first->resident!=set && first->args==args);
     // Reuse the exact same mutable guest render target. Queue red->live,
     // live->ring, and green->live without CPU waits between the three.
@@ -379,12 +380,12 @@ static BOOL exercise(id<MTLDevice> device) {
     CHECK([ring nextPicture:YES]==9);
     id<MTLTexture> previous=tenth->tex;
     CHECK([ring resize:nil device:device] && [ring current]==previous);
-    CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],1.0f,&error));
+    CHECK(!first->view && !first->resident && !g3PictureBindings(first,sources[0],g3VideoColor(1.0f,NULL),&error));
     CHECK([ring resize:desc device:device] && [ring current]==previous);
     CHECK([ring nextPicture:YES]==10 && [ring textureForPicture:10]==previous);
     CHECK([ring current]!=first->tex && isFilled([ring current],values[3]));
-    CHECK(g3PictureBindings(first,sources[0],1.5f,&error));
-    CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->exponent.contents==1.5f);
+    CHECK(g3PictureBindings(first,sources[0],g3VideoColor(1.5f,NULL),&error));
+    CHECK(first->resident!=set && first->view==sources[0] && *(float *)first->colorBuffer.contents==1.5f);
     // Enhanced snapshots participate in FIFO selection. Readback still
     // binds the raw texture of the newest picture, including across resize.
     G3Picture *eleven=[ring reserveWrite];
@@ -404,7 +405,83 @@ static BOOL exercise(id<MTLDevice> device) {
     return YES;
 }
 
-int main(void) {
+static void checkColor(id<MTLDevice> device,char **argv) {
+    id<MTL4Compiler> compiler=[device newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:NULL];
+    id<MTLComputePipelineState> pipes[2];
+    for (unsigned i=0;i<2;++i) {
+        MTL4LibraryFunctionDescriptor *fn=[MTL4LibraryFunctionDescriptor new];
+        fn.library=[device newLibraryWithURL:[NSURL fileURLWithPath:@(argv[i+1])] error:NULL];
+        fn.name=i ? @"g3_video_color" : @"g3_video_gamma";
+        MTL4ComputePipelineDescriptor *desc=[MTL4ComputePipelineDescriptor new];
+        desc.computeFunctionDescriptor=fn;
+        pipes[i]=[compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:NULL];
+        assert(pipes[i]);
+    }
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:256 height:2 mipmapped:NO];
+    d.storageMode=MTLStorageModeShared;
+    d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    id<MTLTexture> input=[device newTextureWithDescriptor:d];
+    G3Picture slot={0};
+    slot.tex=[device newTextureWithDescriptor:d];
+    id<MTL4CommandQueue> queue=[device newMTL4CommandQueue];
+    id<MTLSharedEvent> done=[device newSharedEvent];
+    uint8_t pixels[512][4],old[512][4],output[512][4];
+    for (unsigned i=0;i<512;++i) {
+        pixels[i][0]=i;
+        pixels[i][1]=i<256 ? i : (i%256)/2;
+        pixels[i][2]=i<256 ? i : (i%256)/4;
+        pixels[i][3]=255-i;
+    }
+    MTLRegion full=MTLRegionMake2D(0,0,256,2);
+    [input replaceRegion:full mipmapLevel:0 withBytes:pixels bytesPerRow:1024];
+    // Compare against the original kernel at two guest brightness settings,
+    // then check each control separately against a double-precision reference.
+    const G3VideoColor cases[]={{1,0,1,1},{1,0,1,1},{.85f,0,1,1},{.85f,0,1,1},
+        {1,.8f,1,1},{1,1.6f,1,1},{1,2.4f,1,1},{1,0,1.3f,1},{1,0,1,0},{1.2f,1.6f,.7f,1.5f}};
+    for (unsigned k=0;k<sizeof(cases)/sizeof(*cases);++k) {
+        G3VideoColor c=cases[k];
+        BOOL original=k==0 || k==2;
+        assert(g3PictureBindings(&slot,input,c,NULL));
+        id<MTL4CommandBuffer> cb=[device newCommandBuffer];
+        id<MTL4CommandAllocator> allocator=[device newCommandAllocator];
+        [cb beginCommandBufferWithAllocator:allocator];
+        [cb useResidencySet:slot.resident];
+        id<MTL4ComputeCommandEncoder> enc=[cb computeCommandEncoder];
+        [enc setComputePipelineState:pipes[!original]];
+        [enc setArgumentTable:slot.args];
+        [enc dispatchThreads:MTLSizeMake(256,2,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        [enc endEncoding];
+        [cb endCommandBuffer];
+        id<MTL4CommandBuffer> batch[]={cb};
+        [queue commit:batch count:1];
+        [queue signalEvent:done value:k+1];
+        assert([done waitUntilSignaledValue:k+1 timeoutMS:5000]);
+        [slot.tex getBytes:output bytesPerRow:1024 fromRegion:full mipmapLevel:0];
+        if (original) memcpy(old,output,sizeof(old));
+        else if (k<4) assert(!memcmp(old,output,sizeof(old)));
+        for (unsigned i=0;i<512;++i) {
+            double v[3],peak=0;
+            for (unsigned j=0;j<3;++j) {
+                v[j]=pow(pixels[i][j]/255.,c.gamma);
+                peak=fmax(peak,v[j]);
+            }
+            double gain=1+c.boost*pow(fmax(0,1-peak/.8),3);
+            for (unsigned j=0;j<3;++j) v[j]=.5+c.contrast*(gain*v[j]-.5);
+            double gray=.0722*v[0]+.7152*v[1]+.2126*v[2];
+            for (unsigned j=0;j<3;++j) {
+                double value=gray+c.saturation*(v[j]-gray);
+                assert(abs(output[i][j]-(int)round(255*fmin(1,fmax(0,value))))<=1);
+                if (k>=4 && k<=6 && peak>=.8) assert(output[i][j]==pixels[i][j]);
+            }
+            assert(output[i][3]==pixels[i][3]);
+            if (i && i<256) assert(output[i][0]>=output[i-1][0]);
+        }
+    }
+    puts("PASS: VideoOut original gamma, four shadow levels, contrast, saturation, highlights and alpha");
+}
+
+int main(int argc,char **argv) {
     @autoreleasepool {
         unsetenv("G3_BENCH_NO_AUTO_CAPTURE");
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
@@ -413,6 +490,8 @@ int main(void) {
             return 77;
         }
         printf("Metal 4 device: %s\n",device.name.UTF8String);
+        assert(argc==3);
+        checkColor(device,argv);
         return resourceFailures(device) && exercise(device) ? 0 : 1;
     }
 }

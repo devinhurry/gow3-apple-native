@@ -3,6 +3,7 @@
 #import "Upscale.h"
 #import "FrameFlow.h"
 #include "SceneSize.h"
+#include "VideoColor.h"
 
 // Immutable metadata for one registered scene writer. A nil color denotes
 // the registered texture itself (avoid a reference cycle with its metadata).
@@ -46,6 +47,7 @@ static inline id<MTLTexture> g3FXTexture(id<MTLDevice> device,MTLPixelFormat for
     double lastTime;
     float jitterX,jitterY;
     BOOL hadDepth, reversed;
+    G3VideoColor lastColor;
 }
 - (void)detachTextures;
 @end
@@ -144,10 +146,11 @@ static inline BOOL g3TemporalDispatch(id<MTL4CommandBuffer> cb,id<MTLComputePipe
 }
 
 static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb,G3TemporalSource *scene,
-                                    id<MTLTexture> view,id<MTLTexture> output,float gamma,double now,NSError **error) {
+                                    id<MTLTexture> view,id<MTLTexture> output,G3VideoColor color,double now,NSError **error) {
     id<MTL4FXTemporalScaler> s=t->scaler;
     BOOL hasDepth=scene->depth!=nil;
-    BOOL reset=!t->lastFrame || scene->frame!=t->lastFrame+1 || t->projection!=scene->projection ||
+    BOOL reset=!t->lastFrame || memcmp(&color,&t->lastColor,sizeof(color)) ||
+        scene->frame!=t->lastFrame+1 || t->projection!=scene->projection ||
         hasDepth!=t->hadDepth || scene->reversed!=t->reversed || now-t->lastTime>.2;
     id<MTLTexture> plane=scene->depth ?: view;
     if (!view || !output || view.width!=s.inputWidth || view.height!=s.inputHeight ||
@@ -162,7 +165,8 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
     [t->inputArgs setTexture:view.gpuResourceID atIndex:0];
     [t->inputArgs setTexture:plane.gpuResourceID atIndex:1];
     float *params=t->parameters.contents;
-    params[0]=gamma; params[1]=hasDepth;
+    memcpy(params,&color,sizeof(color));
+    params[4]=hasDepth;
     if (!g3TemporalDispatch(cb,t->inputs,t->inputArgs,t->color,NO)) return NO;
     int found=fg_flow_encode(cb,t->flow,t->color,nil,scene->frame,t->lastFrame,reset);
     if (found<0) return NO;
@@ -181,6 +185,7 @@ static inline BOOL g3TemporalEncode(G3TemporalOutput *t,id<MTL4CommandBuffer> cb
     s.preExposure=1;
     s.reset=reset || !found;
     [s encodeToCommandBuffer:cb];
+    t->lastColor=color;
     t->lastFrame=scene->frame; t->lastTime=now; t->projection=scene->projection;
     t->jitterX=scene->jitterX; t->jitterY=scene->jitterY;
     t->hadDepth=hasDepth; t->reversed=scene->reversed;

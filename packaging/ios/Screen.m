@@ -1129,15 +1129,21 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     if (!commands) commands=[_device newCommandBuffer];
     if (!allocator || !commands) return G3_FLIP_FAILED;
     float gamma=gow3_ios_gamma();
-    id<MTLBuffer> exponent=nil;
+#if G3_PLAY_ASPECT
+    G3DisplaySettings display=self.displaySettings;
+    G3VideoColor settings=g3VideoColor(gamma,&display);
+#else
+    G3VideoColor settings=g3VideoColor(gamma,NULL);
+#endif
+    id<MTLBuffer> colorBuffer=nil;
     id<MTL4ArgumentTable> args=nil;
     if (picture && target && _gamma) {
         source=picture->view;
         if (!source || source.parentTexture!=target) source=g3BGR(target,MTLPixelFormatBGRA8Unorm);
-        if (!g3PictureBindings(picture,source,gamma,error)) return G3_FLIP_FAILED;
+        if (!g3PictureBindings(picture,source,settings,error)) return G3_FLIP_FAILED;
         set=picture->resident;
         args=picture->args;
-        exponent=picture->exponent;
+        colorBuffer=picture->colorBuffer;
     } else {
         source=_gamma ? g3BGR(target, MTLPixelFormatBGRA8Unorm) : [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
         if (index >= 0 && !source) return G3_FLIP_FAILED;
@@ -1149,12 +1155,12 @@ static _Atomic unsigned airUiScanoutTraceBudget;
             layout.maxTextureBindCount=2;
             layout.maxBufferBindCount=1;
             args=[_device newArgumentTableWithDescriptor:layout error:error];
-            exponent=[_device newBufferWithBytes:&gamma length:sizeof(gamma) options:MTLResourceStorageModeShared];
-            if (!args || !exponent) return G3_FLIP_FAILED;
+            colorBuffer=[_device newBufferWithBytes:&settings length:sizeof(settings) options:MTLResourceStorageModeShared];
+            if (!args || !colorBuffer) return G3_FLIP_FAILED;
             [args setTexture:source.gpuResourceID atIndex:0];
             [args setTexture:output.gpuResourceID atIndex:1];
-            [args setAddress:exponent.gpuAddress atIndex:0];
-            [set addAllocation:exponent];
+            [args setAddress:colorBuffer.gpuAddress atIndex:0];
+            [set addAllocation:colorBuffer];
         }
         [set addAllocation:output];
         if (target) [set addAllocation:target];
@@ -1206,7 +1212,7 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     G3TemporalSource *scene=picture && target ? [G3ScanoutWrites forTexture:target].temporal : nil;
     id<MTLTexture> sceneView=nil;
     if (picture && ![self encodeTemporal:scene logical:target picture:picture commands:commands
-                                  gamma:gamma view:&sceneView error:error]) {
+                                  settings:settings view:&sceneView error:error]) {
         [commands endCommandBuffer];
         return G3_FLIP_FAILED;
     }
@@ -1219,11 +1225,11 @@ static _Atomic unsigned airUiScanoutTraceBudget;
     if (auditSet) {
         if (picture) [_displayRing waitForReaders:picture on:_queue];
         if (![self submit:commands retaining:@[allocator,commands,set,output,source ?: output,(id)args ?: set,
-                    (id)exponent ?: output,auditSet,auditLive,target,auditBytes[0],auditBytes[1]] error:error]) return G3_FLIP_FAILED;
+                    (id)colorBuffer ?: output,auditSet,auditLive,target,auditBytes[0],auditBytes[1]] error:error]) return G3_FLIP_FAILED;
     } else
 #endif
     {
-        NSArray *pins=@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)exponent ?: output];
+        NSArray *pins=@[allocator,commands,set,output,source ?: output,(id)args ?: set,(id)colorBuffer ?: output];
 #if G3_PLAY_ASPECT
         if (sceneView) {
             // The physical color and depth are game queue writes. Wait on
@@ -3917,6 +3923,7 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         _frameBuffering=YES;
 #if G3_PLAY_ASPECT
         _playQuality=g3LaunchQuality();
+        _displaySettings=g3DisplayDefaults();
 #endif
 #if TARGET_OS_OSX
         _refreshQueue=kqueue();
@@ -4229,10 +4236,6 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         }
     }
     _recipes=records;
-    MTL4ComputePipelineDescriptor *gamma=[MTL4ComputePipelineDescriptor new];
-    gamma.computeFunctionDescriptor=function(_supplement,@"g3_video_gamma");
-    _gamma=[compiler newComputePipelineStateWithDescriptor:gamma compilerTaskOptions:nil error:error];
-    if (!_gamma) return NO;
 #endif
     _pipelineCache=[[G3MetalPipelines alloc] initWithDevice:_device compiler:_compiler
         guest:_guest supplement:_supplement guestData:assets[@"library"] supplementData:supplementData
@@ -4341,6 +4344,10 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
     id<MTLLibrary> depthLibrary=library(_device,[NSData dataWithBytes:depthBytes length:depthSize],error);
     if (!depthLibrary) return NO;
     _temporalLibrary=depthLibrary;
+    G3DisplaySettings display=self.displaySettings;
+    const unsigned *color=display.value;
+    g3RenderLog("G3 Play color shadow_boost=%u gamma_percent=%u contrast_percent=%u saturation_percent=%u",
+                color[G3ShadowBoost],color[G3Gamma],color[G3Contrast],color[G3Saturation]);
     compute.computeFunctionDescriptor=function(depthLibrary,_singleSample ? @"g3_depth_only_single" : @"g3_depth_only_msaa");
     _resolveDepthOnly=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
     if (!_resolveDepthOnly) return NO;
@@ -4355,6 +4362,15 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
         if (!_predicatePipeline) return NO;
         _replay.gpuPredicates=YES;
     }
+#endif
+#ifdef GOW3_IOS_PLAY
+#if G3_PLAY_ASPECT
+    compute.computeFunctionDescriptor=function(depthLibrary,@"g3_video_color");
+#else
+    compute.computeFunctionDescriptor=function(_supplement,@"g3_video_gamma");
+#endif
+    _gamma=[compiler newComputePipelineStateWithDescriptor:compute compilerTaskOptions:nil error:error];
+    if (!_gamma) return NO;
 #endif
     MTL4RenderPipelineDescriptor *desc = [MTL4RenderPipelineDescriptor new];
     desc.vertexFunctionDescriptor = function(screen, @"g3_screen_vertex");

@@ -13,6 +13,7 @@
 static NSURL *traceReport;
 NSURL *g3TraceReportURL(void) { return traceReport; }
 #import "PlaySceneSettings.h"
+#import "ColorMenu.h"
 #include "PlayFrameRate.h"
 #import <MetalFX/MetalFX.h>
 #endif
@@ -138,15 +139,16 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
 }
 - (void)chooseOutput {
     NSAlert *alert=[NSAlert new];
-    alert.messageText=@"输出分辨率";
-    alert.informativeText=@"只调整最终显示尺寸。MetalFX 仅在放大时生效。";
-    NSView *options=[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,60)];
-    NSPopUpButton *sizes=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,34,260,26) pullsDown:NO];
+    alert.messageText=@"画面输出";
+    alert.informativeText=@"设置在本次游戏中生效。MetalFX 仅在放大时生效。";
+    CGFloat extra=34*G3ColorCount;
+    NSView *options=[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,60+extra)];
+    NSPopUpButton *sizes=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,34+extra,260,26) pullsDown:NO];
     for (unsigned i=0;i<G3OutputModeCount;++i) {
         [sizes addItemWithTitle:g3OutputLabel(g3OutputHeights[i])];
         if (g3OutputHeights[i]==_outputHeight) [sizes selectItemAtIndex:i];
     }
-    NSPopUpButton *fx=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,260,26) pullsDown:NO];
+    NSPopUpButton *fx=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,extra,260,26) pullsDown:NO];
     fx.autoenablesItems=NO;
     for (G3UpscaleMode mode=G3UpscaleOff;mode<=G3UpscaleHybrid;mode++) {
         [fx addItemWithTitle:[@"MetalFX  ·  " stringByAppendingString:g3UpscaleLabel(mode)]];
@@ -155,6 +157,19 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
     [fx selectItemAtIndex:readbackScreen.upscaleMode];
     [options addSubview:sizes];
     [options addSubview:fx];
+    G3DisplaySettings current=readbackScreen.displaySettings;
+    NSMutableArray<NSPopUpButton *> *colors=[NSMutableArray array];
+    for (unsigned i=0;i<G3ColorCount;++i) {
+        NSRect frame=NSMakeRect(0,extra-34*(i+1),260,26);
+        NSPopUpButton *menu=[[NSPopUpButton alloc] initWithFrame:frame pullsDown:NO];
+        for (unsigned n=g3ColorOptions[i].min;n<=g3ColorOptions[i].max;n+=g3ColorOptions[i].step) {
+            [menu addItemWithTitle:[NSString stringWithFormat:@"%@  ·  %@",g3ColorNames[i],g3ColorLabel(i,n)]];
+            menu.lastItem.tag=n;
+        }
+        [menu selectItemWithTag:current.value[i]];
+        [options addSubview:menu];
+        [colors addObject:menu];
+    }
     alert.accessoryView=options;
     [alert addButtonWithTitle:@"应用"];
     [alert addButtonWithTitle:@"取消"];
@@ -162,6 +177,9 @@ static BOOL parseHostScene(const char *text,G3HostScene *choice) {
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
         if (choice!=NSAlertFirstButtonReturn) return;
         self->_outputHeight=g3OutputHeights[sizes.indexOfSelectedItem];
+        G3DisplaySettings display=current;
+        for (unsigned i=0;i<G3ColorCount;++i) display.value[i]=(unsigned)colors[i].selectedTag;
+        readbackScreen.displaySettings=display;
         readbackScreen.upscaleMode=(G3UpscaleMode)fx.indexOfSelectedItem;
         g3ApplyOutput(self,self->_outputHeight);
         [self setNeedsDisplay:YES];

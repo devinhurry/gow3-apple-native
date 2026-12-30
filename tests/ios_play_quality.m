@@ -1,12 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "MobileQualitySettings.h"
 #import "CameraShake.h"
+#import "ColorMenu.h"
 #import "SingleSampleMSL.h"
 #include <assert.h>
 
 static void settings(void) {
     NSString *suite=NSUUID.UUID.UUIDString;
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    const unsigned initial[]={2,100,100,100};
+    for (unsigned i=0;i<G3ColorCount;++i) {
+        const char *key=g3ColorOptions[i].key;
+        unsetenv(key);
+        assert(g3DisplayDefaults().value[i]==initial[i]);
+        assert(g3MobileDisplay(defaults).value[i]==initial[i]);
+        for (unsigned n=g3ColorOptions[i].min;n<=g3ColorOptions[i].max;n+=g3ColorOptions[i].step) {
+            assert([g3ColorLabel(i,n) containsString:@"默认"]==(n==initial[i]));
+            setenv(key,@(n).stringValue.UTF8String,1);
+            assert(g3DisplayDefaults().value[i]==n);
+            unsetenv(key);
+            [defaults setInteger:n forKey:@(key)];
+            assert(g3MobileDisplay(defaults).value[i]==n);
+        }
+        for (NSString *bad in @[@"-1",@"101",@"4",@"1x",@"1000",@" 0"]) {
+            setenv(key,bad.UTF8String,1);
+            assert(g3DisplayDefaults().value[i]==initial[i]);
+        }
+        unsetenv(key);
+        for (id bad in @[@YES,@"1",@1.5,@4,@101,@(-1)]) {
+            [defaults removeObjectForKey:@(key)];
+            [defaults setObject:bad forKey:@(key)];
+            assert(g3MobileDisplay(defaults).value[i]==initial[i]);
+        }
+        [defaults setInteger:g3ColorOptions[i].max forKey:@(key)];
+    }
+    G3DisplaySettings colors=g3MobileDisplay(defaults);
+    G3VideoColor mapped=g3VideoColor(1.3f,&colors);
+    assert(fabsf(mapped.gamma-1)<.00001f && mapped.boost==2.4f &&
+           mapped.contrast==1.3f && mapped.saturation==1.5f);
     unsetenv("GOW3_NO_MSAA");
     unsetenv(G3_CAMERA_SHAKE_KEY);
     assert(g3LaunchQuality().cameraShakePercent==100 && g3MobileQuality(defaults).cameraShakePercent==100);
@@ -65,6 +96,10 @@ static void settings(void) {
     [defaults setBool:NO forKey:@(g3EffectKeys[G3Shadows])];
     [defaults setBool:NO forKey:@(g3EffectKeys[G3ReduceTextures])];
     g3ResetMobileQuality(defaults);
+    for (unsigned i=0;i<G3ColorCount;++i) {
+        assert(![defaults objectForKey:@(g3ColorOptions[i].key)]);
+        assert(g3MobileDisplay(defaults).value[i]==initial[i]);
+    }
     assert(g3MobileQuality(defaults).cameraShakePercent==100);
     assert(g3MobileQuality(defaults).singleSample);
     unsetenv("GOW3_NO_MSAA");

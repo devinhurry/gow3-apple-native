@@ -61,9 +61,10 @@ static void exercise(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrar
         [allocator reset];
         [cb beginCommandBufferWithAllocator:allocator];
         [cb useResidencySet:set];
-        assert(g3TemporalEncode(t,cb,scene,image,out,1,i/60.,&error));
+        G3VideoColor settings={1,i>=3 ? 1.6f : 0,1,1};
+        assert(g3TemporalEncode(t,cb,scene,image,out,settings,i/60.,&error));
         const float *params=t->parameters.contents;
-        assert(params[64]==(i>=2 && i<=3)); // New history after a gap or 2D transition.
+        assert(params[64]==(i==2)); // Color, scaler, frame gap and depth changes reset history.
         if (spatial) {
             id<MTL4ComputeCommandEncoder> order=[cb computeCommandEncoder];
             orderedCompute(order);
@@ -91,7 +92,7 @@ static void exercise(id<MTLDevice> device,id<MTL4Compiler> compiler,id<MTLLibrar
         [pixels getBytes:left bytesPerRow:4 fromRegion:MTLRegionMake2D(width/4,80,1,1) mipmapLevel:0];
         [pixels getBytes:right bytesPerRow:4 fromRegion:MTLRegionMake2D(3*width/4,80,1,1) mipmapLevel:0];
         fprintf(stderr,"temporal %u->%u spatial=%d frame=%u pixels=%d,%d\n",input.width,width,plan.spatial,i,left[0],right[0]);
-        assert(abs((int)left[0]-40)<10 && abs((int)right[0]-200)<10);
+        assert(abs((int)left[0]-(i>=3 ? 73 : 40))<10 && abs((int)right[0]-200)<10);
     }
 }
 

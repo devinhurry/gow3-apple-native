@@ -452,6 +452,9 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _launcher.hidden=NO;
 }
 - (void)resumeFromSettings {
+#if G3_PLAY_ASPECT
+    _screen.displaySettings=g3MobileDisplay(NSUserDefaults.standardUserDefaults);
+#endif
     _launcher.hidden=_screen.showVideo;
     _pad.hidden=!_screen.showVideo;
     [_quickMenu place];
@@ -999,6 +1002,7 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     _launchPixels=g3OutputPixels(video.size,_playOutputHeight,self.view.traitCollection.displayScale);
     if (_launcher) {
         _screen.playQuality=g3MobileQuality(NSUserDefaults.standardUserDefaults);
+        _screen.displaySettings=g3MobileDisplay(NSUserDefaults.standardUserDefaults);
         _screen.upscaleMode=[self selectedUpscale];
     }
     metalFX=(int)_screen.upscaleMode;

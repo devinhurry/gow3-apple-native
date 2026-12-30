@@ -5,6 +5,7 @@
 #include "PlayQuality.h"
 #if G3_PLAY_ASPECT
 #import "Upscale.h"
+#include "VideoColor.h"
 #endif
 
 @interface G3Screen : NSObject <MTKViewDelegate>
@@ -12,6 +13,7 @@
 #if G3_PLAY_ASPECT
 @property(nonatomic) G3PlayQuality playQuality;
 @property(atomic) G3UpscaleMode upscaleMode;
+@property(atomic) G3DisplaySettings displaySettings;
 @property(atomic) CGSize playViewport;
 - (BOOL)prepareTemporalForOutput:(CGSize)pixels error:(NSError **)error;
 - (BOOL)requestViewport:(CGSize)viewport scene:(G3PlayExtent)size adaptive:(BOOL)adaptive;

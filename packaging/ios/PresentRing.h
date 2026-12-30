@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #include <time.h>
 #import "PresentRingError.h"
+#include "VideoColor.h"
 #include <stdlib.h>
 
 #import <objc/runtime.h>
@@ -71,7 +72,7 @@ typedef struct {
     // Only the serial VideoOut copy reads these. The presentation queue
     // samples tex with its own table and residency set.
     id<MTLTexture> view;
-    id<MTLBuffer> exponent;
+    id<MTLBuffer> colorBuffer;
     id<MTL4ArgumentTable> args;
     id<MTLResidencySet> resident;
     uint64_t lastRead;
@@ -81,7 +82,7 @@ typedef struct {
 // swizzle and gamma on the way into the slot, so cache the input view.
 // Replace the residency set when the source changes. The previous copy
 // has completed before reserveWrite returns its allocator and arguments.
-static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float gamma,NSError **error) {
+static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,G3VideoColor color,NSError **error) {
     id<MTLDevice> device=slot->tex.device;
     if (!view || !device) return NO;
     if (!slot->args) {
@@ -90,22 +91,22 @@ static inline BOOL g3PictureBindings(G3Picture *slot,id<MTLTexture> view,float g
         layout.maxBufferBindCount=1;
         slot->args=[device newArgumentTableWithDescriptor:layout error:error];
     }
-    if (!slot->exponent) slot->exponent=[device newBufferWithLength:sizeof(float) options:MTLResourceStorageModeShared];
-    if (!slot->args || !slot->exponent.contents) return NO;
+    if (!slot->colorBuffer) slot->colorBuffer=[device newBufferWithLength:sizeof(color) options:MTLResourceStorageModeShared];
+    if (!slot->args || !slot->colorBuffer.contents) return NO;
     if (view!=slot->view || !slot->resident) {
         id<MTLResidencySet> set=[device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:error];
         if (!set) return NO;
-        [set addAllocation:slot->exponent];
+        [set addAllocation:slot->colorBuffer];
         [set addAllocation:slot->tex];
         [set addAllocation:view.parentTexture ?: view];
         [set commit];
         [slot->args setTexture:view.gpuResourceID atIndex:0];
         [slot->args setTexture:slot->tex.gpuResourceID atIndex:1];
-        [slot->args setAddress:slot->exponent.gpuAddress atIndex:0];
+        [slot->args setAddress:slot->colorBuffer.gpuAddress atIndex:0];
         slot->resident=set;
         slot->view=view;
     }
-    *(float *)slot->exponent.contents=gamma;
+    *(G3VideoColor *)slot->colorBuffer.contents=color;
     return YES;
 }
 
