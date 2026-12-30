@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import "MetalReplay.h"
+#import "ReplayTiming.h"
 #import "SurfaceMap.h"
 #import "LiveShader.h"
 #include "TextureReduction.h"
@@ -19,6 +20,9 @@
 #include "GeometryPass.inc"
 #include <string.h>
 #include <time.h>
+
+// This fixture links MetalReplay without the Submit.c producer.
+_Thread_local G3ProducerTimes g3ProducerTimes;
 
 enum { SmallTargets=0x10000, SceneTarget=0x40000 };
 static uintptr_t remap=0x100;
