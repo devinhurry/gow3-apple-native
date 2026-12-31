@@ -2845,33 +2845,8 @@ static bool g3AirUiTraceDraw(const G3Draw *d,const char *path,unsigned slot,
             }
         }
         if (!image) {
-            // A missing Metal source can be a clear or a populated guest
-            // image. Uniformity is only a fast path, never a layout proof.
-#if G3_INTERNAL_540_LOCAL_PROOF
-            const BOOL local540=YES;
-#else
-            const BOOL local540=NO;
-#endif
-            size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
-#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
-            const size_t padded=g3PlayPaddedSource(draw->width,draw->height,draw->tex_pitch);
-            if (padded) length=padded;
-#endif
-            if (!length) return [self rejectPost:draw stage:G3DualLayout];
-            uint64_t physical=0;
-            uint64_t epoch=[_replay dualColorBacking:draw->color_source bytes:length physical:&physical];
-            if (!epoch) return [self rejectPost:draw stage:G3DualOwner];
-            G3DualPixel clear;
-            const BOOL copied=
-#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
-                padded ? g3PlayDualLease(draw->address,draw->second,draw->color_source,length,&clear) :
-#endif
-                g3ReadDualPixel(draw->color_source,length,&clear);
-            if (!copied || runtime_memory_metal_generation()!=epoch)
-                return [self rejectPost:draw stage:G3DualRead];
-            G3DualStage failure=G3DualUpload;
-            image=clear.uniform ? [self newUniformColor:clear.pixel target:target] :
-                [self newTiledDualColor:draw target:target bytes:length physical:physical failure:&failure];
+            G3DualStage failure;
+            image=[self newGuestDualColor:draw target:target failure:&failure];
             if (!image) return [self rejectPost:draw stage:failure];
         }
         if (image.width!=target.width || image.height!=target.height ||

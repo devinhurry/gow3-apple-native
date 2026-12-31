@@ -319,7 +319,7 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
             table:(id<MTL4ArgumentTable>)table objects:(NSMutableArray *)objects
               set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base
            cached:(G3Range *)block grade:(G3Grade *)grade
-           probe:(G3TextureDrawProbe *)probe
+           probe:(G3TextureDrawProbe *)probe draw:(const G3Draw *)draw
 {
     G3_PHASE_SCOPE(bindTiming,GTBind);
     G3_PHASE_COUNT(GPBind,1);
@@ -460,6 +460,11 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
                 texture=[self groupMaterial:group->keys[index] descriptor:t];
             if (texture) ++_materialGroups->reused;
             else texture=[self material:t multisample:op->textureType==MTLTextureType2DMultisample reduce:reduce];
+#if G3_PLAY_ASPECT
+            if (!texture && stageMask==MTLRenderStageFragment && index==1 &&
+                op->textureType==MTLTextureType2D && g3SceneComposite(draw))
+                texture=[self indexedGuestColor:t draw:draw target:base];
+#endif
             if (base && (texture.parentTexture ?: texture)==base) {
                 // Prove actual storage identity after material lookup. Only the
                 // single unorm view at mip zero can use the attachment value.
@@ -2007,7 +2012,7 @@ retryPipeline:
 #endif
     if (!entry->gradePipeline) grade=G3GradeOff;
     BOOL vertexBound=[self bindStage:&vertex plan:&entry->vertexPlan disableFocus:NO reduceTextures:NO table:v objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[0]
-        grade:&grade probe:probe
+        grade:&grade probe:probe draw:draw
     ];
 #if G3_AIR_GLYPH_ROI
     airGlyphMatrixArm=0;
@@ -2027,7 +2032,7 @@ retryPipeline:
     disableFocus=draw->ps==0x1b4f84d1cc5f5f9eULL && !_playQuality.enabled[G3DepthOfField];
 #endif
     BOOL fragmentBound=vertexBound && [self bindStage:&fragment plan:&entry->fragmentPlan disableFocus:disableFocus reduceTextures:entry->reduceTextures table:f objects:objects set:set output:(base ?: depth) cached:&batch->auxiliary[1]
-        grade:&grade probe:probe
+        grade:&grade probe:probe draw:draw
     ];
 #if G3_AIR_GLYPH_PS_ABI
     airTitleAuxRoute=0;

@@ -296,6 +296,74 @@
     return image;
 }
 
+// The dedicated post pass and the indexed composite can both sample a
+// guest clear or a populated tiled image before there is a Metal producer.
+// Never read through a live physical alias or an outstanding writeback.
+- (id<MTLTexture>)newGuestDualColor:(const G3Draw *)draw target:(id<MTLTexture>)target
+                           failure:(G3DualStage *)failure {
+#if G3_INTERNAL_540_LOCAL_PROOF
+    const BOOL local540=YES;
+#else
+    const BOOL local540=NO;
+#endif
+    *failure=G3DualLayout;
+    size_t length=g3DualColorBytes(draw->width,draw->height,draw->tex_pitch,local540);
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
+    const size_t padded=g3PlayPaddedSource(draw->width,draw->height,draw->tex_pitch);
+    if (padded) length=padded;
+    if (draw->context && !g3PlayDualAttachments(draw->context,draw->tex_pitch,length)) return nil;
+#endif
+    if (!length) return nil;
+    *failure=G3DualOwner;
+    uint64_t physical=0;
+    uint64_t epoch=[_replay dualColorBacking:draw->color_source bytes:length physical:&physical];
+    if (!epoch) return nil;
+    *failure=G3DualRead;
+    G3DualPixel clear;
+    const BOOL copied=
+#if G3_PLAY_ASPECT || G3_AIR_NATIVE_DUAL_PADDED_PROOF
+        (padded || draw->context) ? g3PlayDualLease(draw->address,draw->second,draw->color_source,length,&clear) :
+#endif
+        g3ReadDualPixel(draw->color_source,length,&clear);
+    if (!copied || runtime_memory_metal_generation()!=epoch) return nil;
+    *failure=G3DualUpload;
+    return clear.uniform ? [self newUniformColor:clear.pixel target:target] :
+        [self newTiledDualColor:draw target:target bytes:length physical:physical failure:failure];
+}
+
+#if G3_PLAY_ASPECT
+- (id<MTLTexture>)indexedGuestColor:(const uint32_t *)t draw:(const G3Draw *)draw target:(id<MTLTexture>)target {
+    const uint32_t *c=draw->context;
+    const unsigned w=(t[2]&16383)+1,h=((t[2]>>14)&16383)+1,pitch=((t[4]>>13)&16383)+1;
+    const uintptr_t source=((uintptr_t)t[0] | ((uintptr_t)(t[1]&63)<<32))<<8;
+    // Only the known resolved 2D read of the two-sample sRGB scene.
+    // A failed view of an existing producer must not expose stale CPU bytes.
+    if (!c || !source || gow3_ios_slot(source)!=16 || (t[1]>>20)!=0x24a || t[3]!=0xe4e10f2e ||
+        (t[4]&8191) || t[5] ||
+        w!=draw->width || h!=draw->height || w!=_guestSize.width || h!=_guestSize.height ||
+        pitch!=g3PlayPitch(w) || draw->color_samples!=1 || draw->format!=0x28e28 ||
+        g3ColorWriteMask(c)!=255 || c[0x32b]!=0x28e28 || !c[0x327] ||
+        !g3Matches(target,w,h) || !g3BGRAColor(target.pixelFormat)) return nil;
+    if (G3_SURFACE_GET(source)) {
+        G3DepthOwnerState owner;
+        if ([_replay valid:@(source) depthOwner:&owner] || owner!=G3DepthOwnerRemapped) return nil;
+    }
+    // Binding receives the allocation, which may have a linear format
+    // even when this draw uses its sRGB attachment view.
+    if (target.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB) {
+        target=[target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+        if (!target) return nil;
+    }
+    G3Draw dual={.address=draw->address,.second=(uintptr_t)c[0x327]<<8,.context=c,
+                 .color_source=source,.width=w,.height=h,.tex_pitch=pitch};
+    G3DualStage failure;
+    id<MTLTexture> image=[self newGuestDualColor:&dual target:target failure:&failure];
+    if (image) g3TagScene(image,(G3PlayExtent){w,h});
+    else g3RenderLog("gnm-indexed-guest-color-failed stage=%u size=%ux%u pitch=%u",failure,w,h,pitch);
+    return image;
+}
+#endif
+
 static id<MTLTexture> g3SurfaceReject(G3SurfaceFailure *failure,G3IndexedStage stage) {
     if (failure) failure->stage=stage;
     return nil;

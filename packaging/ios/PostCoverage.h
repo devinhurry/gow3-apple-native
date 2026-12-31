@@ -63,6 +63,10 @@ static inline bool g3DirectDepth(const G3Draw *draw,bool singleSample,bool readb
     return kind==G3MotionColor || kind==G3DepthColor;
 }
 
+static inline bool g3SceneComposite(const G3Draw *d) {
+    return d->vs==UINT64_C(0x475a41468b1a1fbc) && d->ps==UINT64_C(0x475a4146e3a74097);
+}
+
 // Packaged vertex programs take XY directly from attribute zero. The
 // composite also passes through Z. None of these fragment programs
 // discard or export a sample mask. Blend and channel masks remain dynamic.
@@ -78,7 +82,7 @@ static inline G3PostCoverage g3GeometryCoverage(const G3Draw *d,const float *vp,
     if (r.left || r.top || r.right!=d->width || r.bottom!=d->height ||
         vp[1]*2!=d->width || vp[3]*2!=d->height ||
         (vp[0]!=vp[1] && vp[0]!=-vp[1]) || (vp[2]!=vp[3] && vp[2]!=-vp[3])) return G3PreserveColor;
-    if (dual) return d->vs==UINT64_C(0x475a41468b1a1fbc) && d->ps==UINT64_C(0x475a4146e3a74097)
+    if (dual) return g3SceneComposite(d)
         ? G3CompositeColor : G3PreserveColor;
     static const struct { uint64_t vs,ps; G3PostCoverage kind; } pairs[]={
         {0x06a65fa677985107,0x06a65fa6ddab4a1a,G3RayColor},

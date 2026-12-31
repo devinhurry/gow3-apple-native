@@ -8,6 +8,7 @@
 #include "TextureReduction.h"
 #include "TileLayout.h"
 #include "DualColorLayout.h"
+#include "AirNativeDualPadded.h"
 #include <stdatomic.h>
 #import "TextureUsage.h"
 #import "TextureUpgrade.h"
@@ -33,7 +34,15 @@ static unsigned finishMappingOnRead;
 static uint8_t physicalBytes[1u<<16];
 enum { DualWidth=1564,DualHeight=720,DualPitch=1664,DualBytes=DualPitch*768*8,DualBase=0x200000 };
 static unsigned dualReads,changeOnRead;
-static BOOL dualPattern;
+static BOOL dualPattern,dualUniform,dualRemap;
+G3PlayExtent g3PlayBoundExtent(void) { return (G3PlayExtent){DualWidth,DualHeight}; }
+bool g3ReadDualPixel(uintptr_t address,size_t bytes,G3DualPixel *result) { abort(); }
+bool g3PlayDualLease(uintptr_t a,uintptr_t b,uintptr_t src,size_t bytes,G3DualPixel *result) {
+    if (a!=0x1000000 || b!=0x2000000 || src!=DualBase || bytes!=DualBytes || !result) return false;
+    if (dualRemap) generation+=2;
+    *result=(G3DualPixel){0xff123456,dualUniform};
+    return true;
+}
 bool g3ReadMappedBand(uintptr_t address,uint64_t physical,void *out,size_t length) {
     if (length!=DualPitch*64*8 || address<DualBase || address-DualBase>DualBytes-length) return 0;
     generation+=2; // unrelated edits between bands are harmless
@@ -59,6 +68,7 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physi
     if (finishMappingOnRead && !--finishMappingOnRead) ++generation;
     if (failMapping || !bytes) return -1;
     *capacity=1<<24;
+    if (address==DualBase && bytes<=DualBytes) { *physical=0; return 0; }
     if (address>=SmallTargets && address<=SceneTarget) {
         *physical=address;
         return 0;
@@ -167,6 +177,46 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
          width:8 height:8 mipmapped:NO];
     d.storageMode=MTLStorageModePrivate; d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+    // A fullscreen indexed composite can precede the first Metal write.
+    // Use the padded 1564x720 layout and read back both sample planes.
+    _guestSize=g3PlayBoundExtent();
+    uint32_t c[0x330]={0};
+    c[0x8e]=c[0x8f]=255;
+    c[0x319]=c[0x328]=207u|(207u<<20);
+    c[0x31a]=c[0x329]=DualBytes/512-1;
+    c[0x31d]=0x1ca; c[0x32c]=0x1ce;
+    c[0x327]=0x2000000>>8; c[0x32b]=0x28e28;
+    G3Draw composite={.context=c,.address=0x1000000,.width=DualWidth,.height=DualHeight,
+                      .format=0x28e28,.color_samples=1};
+    uint32_t sceneTex[8]={DualBase>>8,0x24au<<20,(DualWidth-1)|((DualHeight-1)<<14),
+                          0xe4e10f2e,(DualPitch-1)<<13};
+    id<MTLTexture> output=[device newTextureWithDescriptor:[MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB width:DualWidth height:DualHeight mipmapped:NO]];
+    dualReads=changeOnRead=0;
+    id<MTLTexture> sceneImage=[self indexedGuestColor:sceneTex draw:&composite target:output];
+    CHECK(sceneImage && dualReads==12 && !G3_SURFACE_GET(DualBase));
+    uint32_t pixel=0;
+    [sceneImage getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(DualWidth-1,DualHeight-1,1,1) mipmapLevel:0];
+    CHECK(pixel==0x80bcbcbc);
+    dualUniform=YES;
+    id<MTLTexture> scaledTarget=[device newTextureWithDescriptor:[MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1172 height:540 mipmapped:NO]];
+    g3TagScene(scaledTarget,_guestSize);
+    sceneImage=[self indexedGuestColor:sceneTex draw:&composite target:scaledTarget];
+    CHECK(sceneImage.pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB && dualReads==12);
+    CHECK(sceneImage.width==1172 && sceneImage.height==540 && g3Matches(sceneImage,DualWidth,DualHeight));
+    [sceneImage getBytes:&pixel bytesPerRow:4 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];
+    CHECK(pixel==0xff123456);
+    dualRemap=YES;
+    CHECK(![self indexedGuestColor:sceneTex draw:&composite target:output]);
+    dualRemap=dualUniform=NO;
+    sceneTex[3]^=1;
+    CHECK(![self indexedGuestColor:sceneTex draw:&composite target:output]);
+    sceneTex[3]^=1;
+    c[0x329]--;
+    CHECK(![self indexedGuestColor:sceneTex draw:&composite target:output]);
+    c[0x329]++;
+    CHECK(dualReads==12);
     // A direct fetch is safe only for the reflected slot, current shape
     // and a source distinct from every live attachment (including views).
     MTLTextureDescriptor *ms=[d copy];
@@ -201,6 +251,7 @@ uint64_t runtime_tsc_frequency(void) { abort(); }
     id<MTLTexture> old=[device newTextureWithDescriptor:d], replacement=[device newTextureWithDescriptor:d];
     CHECK(old && replacement);
     CHECK([self installAdaptiveSurface:old address:0x1000 bytes:256 upgradeable:YES]);
+    CHECK(![self indexedGuestColor:sceneTex draw:&composite target:output] && dualReads==12);
     // Even an unregistered source must not shadow a valid physical alias.
     CHECK(![_replay dualColorBacking:0x2000 bytes:512 physical:NULL]);
     CHECK([_replay dualColorBacking:0x1400 bytes:512 physical:NULL]==generation);

@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "MetalReplay.h"
+#include "PostCoverage.h"
 #import "SceneTexture.h"
 #import "TextureCapture.h"
 #include "UniformSnapshot.h"
@@ -115,7 +116,7 @@ void g3TraceBindingFailure(const uint32_t *t,BOOL fragment,NSUInteger slot,NSInt
     BOOL _useUniformSnapshots;
 }
 @property(nonatomic,strong) NSMutableArray *snapshots;
-@property(nonatomic,strong) id<MTLTexture> image, feedbackCopy;
+@property(nonatomic,strong) id<MTLTexture> image, feedbackCopy, guestColor;
 @property(nonatomic,strong) id<MTLSamplerState> sampler;
 @property(nonatomic) unsigned copies;
 - (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample reduce:(BOOL)reduce;
@@ -146,13 +147,16 @@ static void dropDrawEntry(void *entry) { CFRelease(entry); }
 - (id<MTLTexture>)material:(const uint32_t *)descriptor multisample:(BOOL)multisample reduce:(BOOL)reduce { (void)descriptor; (void)multisample; (void)reduce; return _image; }
 - (id<MTLSamplerState>)materialSampler:(const uint32_t *)descriptor { (void)descriptor; return _sampler; }
 - (id<MTLTexture>)readableCopy:(id<MTLTexture>)texture { (void)texture; _copies++; return _feedbackCopy; }
+- (id<MTLTexture>)indexedGuestColor:(const uint32_t *)t draw:(const G3Draw *)draw target:(id<MTLTexture>)target {
+    (void)t; (void)draw; (void)target; return _guestColor;
+}
 #define _replay self
 #include "BindingMethod.inc"
 #undef _replay
 - (void)newPass { g3UniformBegin(&_uniform,_uniform.epoch+1); memset(_cached,0,sizeof(_cached)); }
 - (BOOL)bindStage:(G3Stage *)stage cachedPlan:(const G3CachedStage *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
-    return [self bindStage:stage plan:plan disableFocus:NO reduceTextures:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] grade:&(G3Grade){G3GradeOff} probe:NULL];
+    return [self bindStage:stage plan:plan disableFocus:NO reduceTextures:NO table:table objects:objects set:set output:base cached:&_cached[table!=g_vt] grade:&(G3Grade){G3GradeOff} probe:NULL draw:&(G3Draw){0}];
 }
 - (BOOL)bindStage:(G3Stage *)stage plan:(NSArray *)plan table:(id<MTL4ArgumentTable>)table
           objects:(NSMutableArray *)objects set:(id<MTLResidencySet>)set output:(id<MTLTexture>)base {
@@ -423,7 +427,7 @@ int main(int argc,const char *argv[]) {
             G3Range auxBlock={0};
             G3CachedStage frozenStage=g3CacheStage(frozen);
             CHECK([screen bindStage:&composite plan:&frozenStage disableFocus:YES reduceTextures:NO table:focusTable objects:objects
-                               set:(id)residency output:base cached:&auxBlock grade:&(G3Grade){G3GradeOff} probe:NULL]);
+                               set:(id)residency output:base cached:&auxBlock grade:&(G3Grade){G3GradeOff} probe:NULL draw:&(G3Draw){0}]);
             const float *neutral=(const float *)bound[1][1];
             CHECK(neutral && neutral!=original && neutral[0]==0 && neutral[4]==0 && neutral[8]==1);
             CHECK(!memcmp(original,focus,sizeof(focus)) && !memcmp(guestWide,focus,sizeof(focus)));
@@ -680,6 +684,24 @@ int main(int argc,const char *argv[]) {
             CHECK((__bridge G3DrawPipeline *)g3PsoResidentGet(&resident,&a)==plans);
             g3PsoResidentDestroy(&resident,dropDrawEntry);
             puts("PASS: pipeline plan cache");
+
+            // Only the missing resolved scene slot may use guest memory.
+            FakeBinding *input=[FakeBinding new];
+            input.name=@"scene"; input.index=1; input.type=MTLBindingTypeTexture;
+            input.textureType=MTLTextureType2D; input.access=MTLBindingAccessReadOnly; input.used=YES;
+            G3CachedStage scenePlan=g3CacheStage(g3BindingStagePlan(@[(id)input],G3_AUX_NONE));
+            G3Stage sceneStage={.images=2,.imageAt={0,8}};
+            G3Draw draw={.vs=0x475a41468b1a1fbcULL,.ps=0x475a4146e3a74097ULL};
+            screen.image=nil; screen.guestColor=first;
+            [objects removeAllObjects]; [residency.allocations removeAllObjects];
+            CHECK([screen bindStage:&sceneStage plan:&scenePlan disableFocus:NO reduceTextures:NO
+                table:(id)fragmentTable objects:objects set:(id)residency output:base cached:&auxBlock
+                grade:&(G3Grade){G3GradeOff} probe:NULL draw:&draw]);
+            CHECK([objects containsObject:first] && [residency.allocations containsObject:first]);
+            ++draw.ps;
+            CHECK(![screen bindStage:&sceneStage plan:&scenePlan disableFocus:NO reduceTextures:NO
+                table:(id)fragmentTable objects:objects set:(id)residency output:base cached:&auxBlock
+                grade:&(G3Grade){G3GradeOff} probe:NULL draw:&draw]);
 
             MTLTextureDescriptor *three=[MTLTextureDescriptor new];
             three.textureType=MTLTextureType3D; three.pixelFormat=MTLPixelFormatRGBA8Unorm;
