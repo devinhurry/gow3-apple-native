@@ -26,6 +26,57 @@ def render(rt, formats, strides):
 
 
 class Rewrites(unittest.TestCase):
+    def test_reuse_requires_exact_inputs_rules_and_local_proof(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "Library/Caches").mkdir(parents=True)
+        self.enterContext(patch.object(Path, "home", return_value=root))
+        self.enterContext(patch("incremental_coverage.subprocess.check_output",
+                                return_value='"IOPlatformUUID" = "' + "a"*36 + '"'))
+        sid = "a"*64
+        pins = dict(shader_id=sid, shader_image_sha256=b"x"*32)
+        row = pso_seed.canonical("C", ["test", ["C", [0, "known_compute"]], "C"])
+        data = pso_seed.encode([row], sid)
+        path = root / (sid + ".tsv")
+        path.write_bytes(data)
+        args = root/"image", {rw.index.MEMBER: None}, pins, root
+        base = self.enterContext(patch("shader_image.repository_seed", return_value=b"base"))
+        verify = self.enterContext(patch("shader_image.verify_seed", return_value=data))
+        expand = self.enterContext(patch.object(rw, "expand", return_value=(data, {})))
+        for _ in range(2):
+            self.assertEqual(rw.prepare(*args), (data, {}))
+        self.assertEqual(verify.call_count, 1)
+        self.assertEqual(expand.call_count, 1)
+        proof, = (root / "Library/Caches/gow3-play-pso").glob("*.json")
+        proof.write_bytes(b"broken")
+        rw.prepare(*args)
+        with patch.object(rw, "_rules", return_value={"changed": "1"}):
+            rw.prepare(*args)
+        pins["shader_image_sha256"] = b"y"*32
+        rw.prepare(*args)
+        base.return_value = b"different"
+        rw.prepare(*args)
+        self.assertEqual(verify.call_count, 5)
+        path.write_bytes(data.replace(b"known_compute", b"other_compute"))
+        verify.side_effect = ValueError("unknown shader")
+        with self.assertRaisesRegex(ValueError, "unknown shader"):
+            rw.prepare(*args)
+        path.unlink()
+        with patch.object(rw.index, "tables", return_value=([], [[0]*6+[rw.index.SINGLE_FRAGMENT]])):
+            with self.assertRaisesRegex(ValueError, "required SpartanPort"):
+                rw.prepare(*args)
+
+    def test_no_reuse_after_probe_or_merge(self):
+        args = Path("image"), {rw.index.MEMBER: None}, dict(shader_id="a"*64, shader_image_sha256=b"x"*32), Path(".")
+        with patch("incremental_coverage.ProofStore") as store, \
+                patch("shader_image.seed_inputs", return_value=(b"base", b"list")), \
+                patch("shader_image.verify_seed", return_value=b"list"), patch.object(rw, "expand") as expand:
+            cache = store.return_value.__enter__.return_value
+            cache.get.return_value = None
+            for result in ((b"list", {"rejected": 1}), (b"merged", {})):
+                expand.return_value = result
+                self.assertEqual(rw.prepare(*args), result)
+            cache._put_verified.assert_not_called()
+
     def test_depth_sharing_roundtrip_and_dedup(self):
         base = render(0, [30, 29, 31, 9, 18], [40, 8, 40, 40, 40])
         before = deepcopy(base)

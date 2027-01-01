@@ -89,9 +89,11 @@ def verify_profile(directory):
     _verify(lambda n:(folder/n).open("rb"),version.manifest["profiles"]["play"])
 
 
-def verify_archive(archive,prefix,pins,*,required=False):
+def verify_archive(archive,prefix,pins,*,required=False,require_pso=False):
     from pso_seed import bundled_archive
     seed=bundled_archive(archive,prefix,pins)
+    if require_pso and (not seed or not seed["rows"]):
+        raise ValueError("Missing or empty release PSO manifest. Rebuild with the matching <shader_id>.tsv beside the image.")
     names=set(archive.namelist())
     if len(names)!=len(archive.namelist()):
         raise ValueError("Duplicate immutable profile member")

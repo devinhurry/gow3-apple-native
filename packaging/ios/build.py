@@ -112,7 +112,7 @@ def shader_pins(touchnx, profile, shaders):
 
 def bundled_play_pins(touchnx, profile, image, legacy_image=None, *, binding_cache=None, source_dir=None):
     """Prepare signed application PSO and allow only the exact original paired image."""
-    from shader_image import image_pins, resources, bundled_seed
+    from shader_image import image_pins, resources
     from graphics_integrity import runtime_pins, span_digest
     from pso_seed import MEMBER, LIMIT
 
@@ -133,11 +133,10 @@ def bundled_play_pins(touchnx, profile, image, legacy_image=None, *, binding_cac
     warning = release_warning(pins)
     if warning:
         print("WARNING:", warning, file=sys.stderr)
-    seed=bundled_seed(touchnx,image,pins["shader_id"],source_dir=source_dir)
+    from pso_rewrites import prepare as prepare_seed
+    seed, predictions = prepare_seed(image, entries, pins, source_dir or image.parent)
     import prebake_index
     if prebake_index.MEMBER in entries:
-        from pso_rewrites import expand
-        seed, predictions = expand(seed, image, entries, pins)
         total = seed.count(b"\nR\t") + seed.count(b"\nC\t")
         print(f"Play PSO rewrites {predictions}, final seed {total} rows", file=sys.stderr)
     pins["bundled_pso"]={"version":1,"bytes":len(seed),"sha256":hashlib.sha256(seed).digest()}

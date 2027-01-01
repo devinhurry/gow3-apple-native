@@ -166,11 +166,16 @@ def spartan_seed_path():
 
 def bundled_seed(touchnx, image, shader_id, *, source_dir=None):
     """Sign demand captures first, followed by the paired SpartanPort captures."""
-    import prebake_index as index
     entries = resources(touchnx).dm_entries(image)
+    return verify_seed(entries, shader_id, *seed_inputs(entries, shader_id, source_dir or image.parent))
+
+
+def seed_inputs(entries, shader_id, source_dir):
+    """Resolve both current inputs before considering any previous verification."""
+    import prebake_index as index
     seed = repository_seed(shader_id)
     spartan = None
-    sidecar = (source_dir or image.parent) / (shader_id + ".tsv")
+    sidecar = source_dir / (shader_id + ".tsv")
     if shader_id == SPARTAN_SHADER_ID:
         path = spartan_seed_path()
     elif index.MEMBER in entries and (sidecar.exists() or sidecar.is_symlink() or any(
@@ -186,7 +191,7 @@ def bundled_seed(touchnx, image, shader_id, *, source_dir=None):
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or unsafe required SpartanPort PSO seed: {path}")
         spartan = pso_seed.read_bounded(path)
-    return verify_seed(entries, shader_id, seed, spartan)
+    return seed, spartan
 
 
 def verify_seed(entries, shader_id, seed, spartan=None):

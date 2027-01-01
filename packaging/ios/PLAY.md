@@ -248,9 +248,19 @@ from its actual Play app. This path checks the original image against Pair,
 requires identical routes and GCN payloads, and preserves the native routing
 table. Use the output image and its matching TSV together for the next build.
 The release check rejects the original untuned cecd1c bank by full index
-digest. Historical app-only builds still work locally and print a warning.
+digest and requires a nonempty paired PSO list for indexed graphics.
+Historical app-only builds still work locally and print a warning for cecd1c.
 After mounting, the phone log includes `graphics-mounted` with the six-digit
 fingerprint and full shader ID.
+
+On repeat Play builds, the packager still hashes the image and reads the
+current seed inputs. When the checked output was byte-identical to the
+sidecar and needed no Metal probe, a private receipt in
+`~/Library/Caches/gow3-play-pso` lets it skip repeated export checks and
+rewrite prediction. The receipt covers the full image digest, shader ID,
+both seed inputs, Python version and validation code. A miss runs the
+normal checks. Keep the TSV beside the image even on a warm build. The
+receipt stores no descriptors and does not replace signing checks.
 
 To inspect the fingerprint or package existing iPhoneOS compiler output
 separately, use the following commands.

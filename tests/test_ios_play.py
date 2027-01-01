@@ -112,7 +112,7 @@ class PlayBuild(unittest.TestCase):
                  for s in (None, "device", "perf", "perf-device") for signed in (False, True)}
         self.assertEqual(len(names), 8)
 
-    def package(self, root, *, suffix=None, signed=False, legacy=False, exe=b"fixture", **pins):
+    def package(self, root, *, suffix=None, signed=False, legacy=False, exe=b"fixture", seed=None, **pins):
         app = root / "GOW3.app"
         app.mkdir()
         release = root / "iOS-Play"
@@ -122,6 +122,9 @@ class PlayBuild(unittest.TestCase):
             metadata["CFBundleIdentifier"] = "org.gow3pc.ios.play"
         (app / "Info.plist").write_bytes(plistlib.dumps(metadata))
         (app / "Game").mkdir()
+        if seed is not None:
+            (app / "Game/pso_manifest.tsv").write_bytes(seed)
+            pins["bundled_pso"] = dict(version=1, bytes=len(seed), sha256=hashlib.sha256(seed).digest())
         (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True, "internal_profiles": self.manifest, **pins}))
         for (directory, name), body in self.profile_files.items():
             leaf = app / directory / name
@@ -198,6 +201,24 @@ class PlayBuild(unittest.TestCase):
                                graphics_integrity={"prebake_index": UNTUNED_RELEASE_INDEX})
             with self.assertRaisesRegex(ValueError, "refresh_lights"):
                 check_release_ipa(ipa)
+
+    def test_indexed_release_requires_nonempty_paired_seed_even_with_matching_digest(self):
+        import pso_seed
+        sid = "3"*64
+        empty = (pso_seed.SEED_MAGIC + "\t" + sid + "\n").encode()
+        row = pso_seed.canonical("C", ["test", ["C", [0, "compute"]], "C"])
+        valid = pso_seed.encode([row], sid)
+        for seed in (None, empty, valid):
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
+                ipa = self.package(Path(folder), signed=True, shader_id=sid, seed=seed,
+                                   graphics_integrity={"prebake_index": b"A"*32})
+                with zipfile.ZipFile(ipa) as z:
+                    inspect_play_ipa(z, signed=True)
+                if seed == valid:
+                    self.assertEqual(check_release_ipa(ipa), "org.gow3apple.ios")
+                else:
+                    with self.assertRaisesRegex(ValueError, "empty release PSO"):
+                        check_release_ipa(ipa)
 
     def test_same_id_replay_marker_rejected_even_across_read_boundary(self):
         with tempfile.TemporaryDirectory() as folder:

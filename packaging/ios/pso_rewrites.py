@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Predict new Play descriptors from an already validated, image-bound seed."""
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from copy import deepcopy
 import hashlib
 from pathlib import Path
+import sys
 import tempfile
 
 import prebake_index as index
@@ -129,6 +131,48 @@ def candidates(rows, multisample):
             key = pso_seed.canonical(kind, desc)
             proposed.setdefault(key, (rule, i, desc))
     return {k: v for k, v in proposed.items() if k not in known}
+
+
+def _rules():
+    # Only a result with no Metal probe is reusable. All its decisions are
+    # made by these local readers, validators and descriptor rules.
+    files = ("pso_rewrites", "pso_seed", "shader_image", "metal_exports",
+             "prebake_index", "graphics_integrity", "spartan_pso")
+    return {name: hashlib.sha256(Path(__file__).with_name(name + ".py").read_bytes()).hexdigest()
+            for name in files}
+
+
+def prepare(image, entries, pins, source_dir):
+    """Reuse an unchanged, fully checked sidecar without storing any PSO data."""
+    from incremental_coverage import NeedFullAudit, ProofStore, digest
+    from shader_image import seed_inputs, verify_seed
+
+    sid = pins["shader_id"]
+    base, sidecar = seed_inputs(entries, sid, source_dir)
+    if index.MEMBER not in entries:
+        return verify_seed(entries, sid, base, sidecar), {}
+    with ExitStack() as stack:
+        store = None
+        if sidecar:
+            key = dict(pso_rules=_rules(), python=sys.version, image=pins["shader_image_sha256"].hex(),
+                       shader_id=sid, base=digest(base), sidecar=digest(sidecar))
+            try:
+                folder = Path.home() / "Library/Caches/gow3-play-pso"
+                store = stack.enter_context(ProofStore(folder, create=True))
+                if store.get(key) == {"unchanged": True}:
+                    print(f"Reused verified PSO sidecar for shader_id {sid}", file=sys.stderr)
+                    return sidecar, {}
+            except (NeedFullAudit, OSError):
+                # Cold, unavailable or damaged local proof. Validate the inputs below.
+                pass
+        seed = verify_seed(entries, sid, base, sidecar)
+        result, predictions = expand(seed, image, entries, pins)
+        if store and not predictions and result == sidecar and _rules() == key["pso_rules"]:
+            try:
+                store._put_verified(key, {"unchanged": True})
+            except (NeedFullAudit, OSError) as error:
+                print(f"Could not cache PSO verification: {error}", file=sys.stderr)
+        return result, predictions
 
 
 def expand(seed, image, entries, pins):

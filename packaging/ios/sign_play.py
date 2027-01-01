@@ -44,7 +44,7 @@ def entitlements(profile, identity, device, bundle_id=BUNDLE):
     return claims
 
 
-def inspect_play_ipa(archive, *, bundle_suffix=None, signed=False):
+def inspect_play_ipa(archive, *, bundle_suffix=None, signed=False, release=False):
     expected = info(play=True, bundle_suffix=bundle_suffix)
     names = archive.namelist()
     if len(names) != len(set(names)) or any(
@@ -63,22 +63,25 @@ def inspect_play_ipa(archive, *, bundle_suffix=None, signed=False):
     if actual.get("CFBundleIdentifier") != expected["CFBundleIdentifier"]:
         raise ValueError(f"Expected bundle ID {expected['CFBundleIdentifier']}, "
                          f"got {actual.get('CFBundleIdentifier')!r}")
-    if actual != expected or plistlib.loads(archive.read(PREFIX + "Game/Pair.plist")).get("play") is not True:
+    pins = plistlib.loads(archive.read(PREFIX + "Game/Pair.plist"))
+    if actual != expected or pins.get("play") is not True:
         raise ValueError("Expected current iOS play package metadata")
+    if release:
+        from vertex_lighting import release_warning
+        warning = release_warning(pins)
+        if warning:
+            raise ValueError(warning)
     if int(actual["CFBundleVersion"])>=22:
         from paired_profiles import verify_archive
-        verify_archive(archive,PREFIX,plistlib.loads(archive.read(PREFIX+"Game/Pair.plist")),required=True)
+        indexed = bool(pins.get("graphics_integrity", {}).get("prebake_index"))
+        verify_archive(archive, PREFIX, pins, required=True, require_pso=release and indexed)
     return actual
 
 
 def check_release_ipa(ipa):
     """Local distribution preflight, not a substitute for codesign verification."""
     with zipfile.ZipFile(ipa) as archive:
-        actual = inspect_play_ipa(archive, signed=True)
-        from vertex_lighting import release_warning
-        warning = release_warning(plistlib.loads(archive.read(PREFIX + "Game/Pair.plist")))
-        if warning:
-            raise ValueError(warning)
+        actual = inspect_play_ipa(archive, signed=True, release=True)
         # Local-only input/measurement code cannot be published, even when the
         # official ID was used to reuse the installed read-only game volumes.
         marker = b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1"
