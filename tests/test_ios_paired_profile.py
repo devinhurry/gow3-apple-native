@@ -34,7 +34,7 @@ class PlayImage(unittest.TestCase):
                  patch.dict(play.os.environ,{"G3_INCREMENTAL_COVERAGE_STORE":"","G3_IOS_FIRST_BATTLE_BUILD":""}):
                 play.link("iphoneos",work,profile,work,work,1,work,work/"gfx.img")
                 build.assert_called_once_with(profile,work,work,"iphoneos",1,play=True,
-                                              internal_proof=False,aspect_base=profile)
+                                              internal_proof=False,aspect_base=profile,train_aot=False)
                 self.assertEqual(link.call_args.args[0].count("game.o"),1)
                 self.assertEqual(link.call_args.args[0].count(translator),1)
 

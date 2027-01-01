@@ -4,6 +4,8 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
+import plistlib
+import zipfile
 from pathlib import Path
 import tempfile
 
@@ -64,14 +66,30 @@ def retarget(seed, old, new, mapping):
     return pso_seed.encode(pso_seed.merge_rows([rows]), new)
 
 
+def paired_seed(ipa, image, touchnx, entries):
+    """A previously shipped Play package supplies both the pins and the complete PSO list."""
+    prefix = 'Payload/GOW3.app/'
+    with zipfile.ZipFile(ipa) as archive:
+        if len(set(archive.namelist())) != len(archive.namelist()):
+            raise ValueError("Duplicate IPA member")
+        pins = plistlib.loads(archive.read(prefix + 'Game/Pair.plist'))
+        if pins.get('play') is not True or not pins.get("graphics_integrity"):
+            raise ValueError("Expected a paired Play IPA")
+        shader_image.read_native(touchnx, image, pins)
+        pso_seed.bundled_archive(archive, prefix, pins)
+        seed = archive.read(prefix + 'Game/pso_manifest.tsv')
+    return shader_image.verify_seed(entries, pins["shader_id"], seed)
+
+
 def refresh(args):
     if args.out.exists() or args.out.is_symlink():
         raise ValueError("Use a new directory for the paired output")
     pins = shader_image.image_pins(args.touchnx, args.image)
     old = pins["shader_id"]
-    seed = shader_image.bundled_seed(args.touchnx, args.image, old)
     rf = shader_image.resources(args.touchnx)
     entries = rf.dm_entries(args.image)
+    seed = (paired_seed(args.paired_ipa, args.image, args.touchnx, entries) if args.paired_ipa
+            else shader_image.bundled_seed(args.touchnx, args.image, old))
     if args.extra_seed:
         seed = shader_image.verify_seed(entries, old, seed, pso_seed.read_bounded(args.extra_seed))
     span = entries[index.MEMBER]
@@ -107,7 +125,7 @@ def refresh(args):
         release = tmp / 'paired'
         image = release / 'shaders.img'
         new = shader_image.pack(args.touchnx, args.image, None, image, prebake=bank,
-                                requirements=args.requirements)["shader_id"]
+                                requirements=args.requirements, vertex_refresh=mapping if args.paired_ipa else None)["shader_id"]
         expected = retarget(seed, old, new, mapping)
         if pso_seed.parse(expected, pso_seed.SEED_MAGIC, new):
             (release / (new + ".tsv")).write_bytes(expected)
@@ -120,8 +138,11 @@ def refresh(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('image', 'out', 'deps', 'work', 'requirements', 'touchnx'):
+    for name in ('image', 'out', 'deps', 'work', 'touchnx'):
         parser.add_argument('--' + name, type=Path, required=True)
+    proof = parser.add_mutually_exclusive_group(required=True)
+    proof.add_argument('--requirements', type=Path)
+    proof.add_argument('--paired-ipa', type=Path, help="Existing Play IPA paired with the original image")
     parser.add_argument('--extra-seed', type=Path, help="Additional verified PSO list for the original image")
     parser.add_argument('--jobs', type=int, default=4)
     refresh(parser.parse_args())

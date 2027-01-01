@@ -11,6 +11,7 @@ import prebake_index as index
 from prebake_metal import PrebakeMetal
 import pso_seed
 from refresh_lights import rebuild, retarget
+from shader_image import verify_vertex_refresh
 from vertex_lighting import uniform_lights
 
 
@@ -25,6 +26,24 @@ def sample():
 
 
 class VertexLighting(unittest.TestCase):
+    def test_refresh_preserves_all_specializations_and_routes(self):
+        vertex = dict(stage="vertex", library="old", gcn="program", ids=["v", "alias"])
+        fragment = dict(stage="fragment", library="ps", gcn="other", ids=["f"])
+        old = dict(requirements_sha256="required", routes=3, objects=[vertex, fragment])
+        new_vs = dict(vertex, library="new")
+        new = dict(old, objects=[new_vs, fragment])
+        mapping = {"old": "new"}
+        verify_vertex_refresh(old, new, mapping)
+        for bad in (dict(new, requirements_sha256="changed"), dict(new, routes=4),
+                    dict(new, objects=[new_vs]), dict(new, objects=[fragment, new_vs]),
+                    dict(new, objects=[dict(new_vs, ids=["v"]), fragment]),
+                    dict(new, objects=[dict(new_vs, gcn="different"), fragment]),
+                    dict(new, objects=[new_vs, dict(fragment, library="changed")])):
+            with self.assertRaises(ValueError):
+                verify_vertex_refresh(old, bad, mapping)
+        with self.assertRaises(ValueError):
+            verify_vertex_refresh(old, new, {"old": "new", "extra": "unused"})
+
     def test_only_uniform_declarations_change(self):
         s = sample()
         expected = s.replace(b'const device _7& ssbo_2', b'constant _7& ssbo_2').replace(

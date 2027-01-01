@@ -112,7 +112,7 @@ class PlayBuild(unittest.TestCase):
                  for s in (None, "device", "perf", "perf-device") for signed in (False, True)}
         self.assertEqual(len(names), 8)
 
-    def package(self, root, *, suffix=None, signed=False, legacy=False, exe=b"fixture"):
+    def package(self, root, *, suffix=None, signed=False, legacy=False, exe=b"fixture", **pins):
         app = root / "GOW3.app"
         app.mkdir()
         release = root / "iOS-Play"
@@ -122,7 +122,7 @@ class PlayBuild(unittest.TestCase):
             metadata["CFBundleIdentifier"] = "org.gow3pc.ios.play"
         (app / "Info.plist").write_bytes(plistlib.dumps(metadata))
         (app / "Game").mkdir()
-        (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True, "internal_profiles": self.manifest}))
+        (app / "Game/Pair.plist").write_bytes(plistlib.dumps({"play": True, "internal_profiles": self.manifest, **pins}))
         for (directory, name), body in self.profile_files.items():
             leaf = app / directory / name
             leaf.parent.mkdir(exist_ok=True)
@@ -190,6 +190,14 @@ class PlayBuild(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         check_release_ipa(ipa)
+
+    def test_release_rejects_untuned_graphics_index_even_when_renamed(self):
+        from vertex_lighting import UNTUNED_RELEASE_INDEX
+        with tempfile.TemporaryDirectory() as folder:
+            ipa = self.package(Path(folder), signed=True, seed_fingerprint="f"*64,
+                               graphics_integrity={"prebake_index": UNTUNED_RELEASE_INDEX})
+            with self.assertRaisesRegex(ValueError, "refresh_lights"):
+                check_release_ipa(ipa)
 
     def test_same_id_replay_marker_rejected_even_across_read_boundary(self):
         with tempfile.TemporaryDirectory() as folder:

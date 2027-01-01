@@ -242,6 +242,15 @@ verified seed for that exact input, pass `--extra-seed "$IN/pso_manifest.tsv"`.
 Keep the generated `<shader_id>.tsv` beside the new image when present.
 Build Play with `--shaders "$OUT/lights/shaders.img"` on both platforms.
 An app-only build with the original image keeps the original light shaders.
+For a previously converted volume, replace `--requirements "$IN/required.json"`
+with `--paired-ipa "$IN/GOW3-CUSA01740.ipa"` to take the verified PSO list
+from its actual Play app. This path checks the original image against Pair,
+requires identical routes and GCN payloads, and preserves the native routing
+table. Use the output image and its matching TSV together for the next build.
+The release check rejects the original untuned cecd1c bank by full index
+digest. Historical app-only builds still work locally and print a warning.
+After mounting, the phone log includes `graphics-mounted` with the six-digit
+fingerprint and full shader ID.
 
 To inspect the fingerprint or package existing iPhoneOS compiler output
 separately, use the following commands.

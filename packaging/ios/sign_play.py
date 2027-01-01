@@ -75,6 +75,10 @@ def check_release_ipa(ipa):
     """Local distribution preflight, not a substitute for codesign verification."""
     with zipfile.ZipFile(ipa) as archive:
         actual = inspect_play_ipa(archive, signed=True)
+        from vertex_lighting import release_warning
+        warning = release_warning(plistlib.loads(archive.read(PREFIX + "Game/Pair.plist")))
+        if warning:
+            raise ValueError(warning)
         # Local-only input/measurement code cannot be published, even when the
         # official ID was used to reuse the installed read-only game volumes.
         marker = b"G3_IOS_FIRST_BATTLE_DIAGNOSTIC_V1"

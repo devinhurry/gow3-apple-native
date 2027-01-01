@@ -1163,6 +1163,12 @@ static NSComparisonResult stableURLOrder(NSURL *a,NSURL *b) {
     }
 #endif
     logStage(@"mounted", @"DMROMFS1");
+#ifdef GOW3_IOS_PLAY
+    // Only report the paired graphics after the selected volume passes verification.
+    g3_mobile_log("graphics-mounted fingerprint=%s shader_id=%s",
+                  shortShaderFingerprint(pins[@"seed_fingerprint"]).UTF8String,
+                  [pins[@"shader_id"] UTF8String] ?: "unknown");
+#endif
     g3_mobile_log("volume-check-ok preview=%d openingPart=%d compact=%d",preview,
                   [assets[@"part"] boolValue],[assets[@"compact"] boolValue]);
     NSError *error = nil;

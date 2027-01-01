@@ -129,6 +129,10 @@ def bundled_play_pins(touchnx, profile, image, legacy_image=None, *, binding_cac
     extra = native_payload(b"".join(entries[NATIVE].chunks()))
     pins["resource_bindings"] = binding_plans(entries, pins, extra, binding_cache)
     pins["graphics_integrity"]=runtime_pins(entries)
+    from vertex_lighting import release_warning
+    warning = release_warning(pins)
+    if warning:
+        print("WARNING:", warning, file=sys.stderr)
     seed=bundled_seed(touchnx,image,pins["shader_id"],source_dir=source_dir)
     import prebake_index
     if prebake_index.MEMBER in entries:

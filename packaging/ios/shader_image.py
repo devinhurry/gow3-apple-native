@@ -223,8 +223,27 @@ def has_legacy_seed(touchnx, image):
     return pso_seed.MEMBER in resources(touchnx).dm_entries(image)
 
 
-def pack(touchnx, base, native, output, *, prebake=None, requirements=None):
+def verify_vertex_refresh(before, after, mapping):
+    """Only vertex library bytes may change. Every checked route must remain valid."""
+    if (not mapping or before["requirements_sha256"] != after["requirements_sha256"] or
+            before["routes"] != after["routes"]):
+        raise ValueError("Changed vertex refresh manifest or routes")
+    seen = set()
+    for original, updated in zip(before["objects"], after["objects"], strict=True):
+        key = original["library"]
+        if original["stage"] == "vertex" and key in mapping:
+            original = dict(original, library=mapping[key])
+            seen.add(key)
+        if original != updated:
+            raise ValueError("Vertex refresh changed a specialization or its routes")
+    if seen != set(mapping):
+        raise ValueError("Missing vertex refresh input")
+
+
+def pack(touchnx, base, native, output, *, prebake=None, requirements=None, vertex_refresh=None):
     """Stream the original spans and the compiler output through TouchNX's packer."""
+    if vertex_refresh is not None and (not prebake or native or requirements):
+        raise ValueError("Vertex refresh requires the original combined image and only a replacement bank")
     if output.is_symlink() or any(output.resolve() == p.resolve() for p in (base, native, prebake, requirements) if p):
         raise ValueError("Keep the source shader image and compiler output separate from the release")
     if not 0 < base.stat().st_size <= LIMIT or (native and not 0 < native.stat().st_size <= NATIVE_LIMIT):
@@ -249,8 +268,14 @@ def pack(touchnx, base, native, output, *, prebake=None, requirements=None):
         if prebake is not None:
             from prebake_index import MEMBER, inspect
             bank = inspect(prebake)
+            old = entries.get(MEMBER)
             entries[MEMBER] = rf.Span(prebake)
-            if requirements:
+            if vertex_refresh is not None:
+                # Preserve the original native.plist only if its checked routes still match.
+                if old is None:
+                    raise ValueError("Missing original vertex bank")
+                verify_vertex_refresh(inspect(old.path, old.offset, old.size), bank, vertex_refresh)
+            elif requirements:
                 routed = stage/"routed.plist"
                 route_native(entries, requirements, bank, routed)
                 entries[NATIVE] = rf.Span(routed)
