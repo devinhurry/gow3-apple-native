@@ -258,13 +258,29 @@ static void real_mapping(void) {
     uint32_t pixels[]={324,320,328,332,308};
     uint8_t source[21];
     for (unsigned i=0;i<sizeof(source);i++) source[i]=(uint8_t)(i+5);
-    assert(runtime_memory_write_pixels32((uintptr_t)p,pixels,5,source+1,&landed));
+    assert(runtime_memory_write_pixels32((uintptr_t)p,pixels,5,1,source+1,20,&landed));
     assert(landed==(uint64_t)physical);
     for (unsigned i=0;i<5;i++) assert(!memcmp((uint8_t *)a+pixels[i],source+1+4*i,4));
     assert(!((uint8_t *)a)[307] && !((uint8_t *)a)[312] && !((uint8_t *)a)[336]);
+    // A clipped Metal output has a wider physical row than its visible
+    // extent. Check both row padding and a discontinuity between tiles.
+    uint32_t pairs[]={424,428,400,404};
+    assert(runtime_memory_write_pixels32((uintptr_t)p,pairs,2,2,source+1,12,&landed));
+    assert(landed==(uint64_t)physical);
+    assert(!memcmp((uint8_t *)a+424,source+1,8) && !memcmp((uint8_t *)a+400,source+13,8));
+    assert(!((uint8_t *)a)[408] && !((uint8_t *)a)[423] && !((uint8_t *)a)[432]);
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,pairs,2,2,source,7,&landed));
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,pairs,2,2,source,SIZE_MAX,&landed));
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,pairs,2,0,source,8,&landed));
+    uint32_t gaps[]={464,468,440,448};
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,gaps,2,2,source+1,12,&landed));
+    assert(!((uint8_t *)a)[464] && !((uint8_t *)a)[440]);
+    assert(runtime_memory_write_pixels32((uintptr_t)p,gaps,2,2,source+1,8,&landed));
+    assert(!memcmp((uint8_t *)a+464,source+1,8) && !memcmp((uint8_t *)a+440,source+9,4));
+    assert(!memcmp((uint8_t *)a+448,source+13,4) && !((uint8_t *)a)[444]);
     uint32_t bad[]={384,385};
-    assert(!runtime_memory_write_pixels32((uintptr_t)p,bad,2,packed,&landed));
-    assert(!runtime_memory_write_pixels32(UINTPTR_MAX-3,pixels,5,source+1,&landed));
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,bad,2,1,packed,8,&landed));
+    assert(!runtime_memory_write_pixels32(UINTPTR_MAX-3,pixels,5,1,source+1,20,&landed));
     assert(!((uint8_t *)a)[384]);
     assert(!runtime_memory_metal_snapshot(va,out,0));
     assert(!runtime_memory_metal_snapshot(va,NULL,sizeof(out)));
@@ -278,7 +294,7 @@ static void real_mapping(void) {
     assert(!runtime_memory_uniform32(cb0-64,128,&uniform,&uniformPhysical));
     // A run straddling a read-only page fails before modifying its prefix.
     uint32_t splitPixels[]={144,2*PAGE};
-    assert(!runtime_memory_write_pixels32((uintptr_t)p,splitPixels,2,packed,&landed));
+    assert(!runtime_memory_write_pixels32((uintptr_t)p,splitPixels,2,1,packed,8,&landed));
     assert(!((uint8_t *)a)[144]);
     uint32_t protected_runs[]={144,4,2*PAGE-2,4,160,4};
     assert(!runtime_memory_write_backing_runs((uintptr_t)p,protected_runs,3,packed,12,&completed,destinations));

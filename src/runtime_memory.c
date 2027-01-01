@@ -1092,20 +1092,31 @@ int runtime_memory_write_backing_if_generation(uintptr_t address, const void *da
  * immutable, row-major offset table. Prove that every store can succeed
  * before writing anything. Other mappings retain the run writer's exact
  * failure prefix, and tracing retains its individual range notifications. */
-int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,size_t count,
-                                  const uint8_t *packed,uint64_t *physical) {
-    if (!base || (base&3) || !map || !packed || !physical || !count ||
-        count>2u*1024*1024 || count*4>UINTPTR_MAX-(uintptr_t)packed ||
+int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,unsigned width,unsigned height,
+                                  const uint8_t *pixels,size_t pitch,uint64_t *physical) {
+    const size_t count=(size_t)width*height;
+    if (!base || (base&3) || !map || !pixels || !physical || !count ||
+        count>2u*1024*1024 || pitch<(size_t)width*4 ||
+        pitch>(UINTPTR_MAX-(uintptr_t)pixels)/height ||
         count*4>UINTPTR_MAX-(uintptr_t)map) return 0;
 #if G3_PLAY_ASPECT
     if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) return 0;
 #endif
-    uint32_t highest=0,bits=0;
-    for (size_t i=0;i<count;i++) {
-        if (map[i]>highest) highest=map[i];
-        bits|=map[i];
+    uint32_t highest=0,bits=0,unpaired=0;
+    for (size_t i=0;i+1<count;i+=2) {
+        uint32_t a=map[i],b=map[i+1];
+        if (a>highest) highest=a;
+        if (b>highest) highest=b;
+        bits|=a|b;
+        unpaired|=(a&7u)|(b^(a+4u));
+    }
+    if (count&1) {
+        if (map[count-1]>highest) highest=map[count-1];
+        bits|=map[count-1];
     }
     if ((bits&3) || (uint64_t)highest+4>UINTPTR_MAX-base) return 0;
+    const int paired=!unpaired && !(base&7) && !(width&1);
+    if (!paired && pitch!=(size_t)width*4) return 0;
     read_lock();
     size_t j=vma_index(base);
     if (j>=vma_count || vmas[j].start>base || vmas[j].end<base+highest+4 ||
@@ -1114,16 +1125,29 @@ int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,size_t coun
         return 0;
     }
     *physical=vmas[j].phys+(base-vmas[j].start);
-    // Keep the same aligned 64/32-bit release stores as runtime_store_once,
-    // including odd starting columns and the last pixel of a clipped row.
-    for (size_t i=0;i<count;) {
-        uintptr_t at=base+map[i];
-        if (!(at&7) && i+1<count && map[i+1]==map[i]+4u) {
-            runtime_store_once((void *)at,packed+4*i,8);
-            i+=2;
-        } else {
-            runtime_store_once((void *)at,packed+4*i,4);
-            i++;
+    // Prove pairing across the entire map before removing the per-store
+    // branch. Never publish padding from a buffer-backed Metal texture.
+    if (paired) {
+        for (unsigned y=0;y<height;y++) {
+            const uint8_t *row=pixels+y*pitch;
+            const uint32_t *offset=map+(size_t)y*width;
+            for (unsigned x=0;x<width;x+=2) {
+                uint64_t value;
+                memcpy(&value,row+4*x,8);
+                __atomic_store_n((uint64_t *)(base+offset[x]),value,__ATOMIC_RELEASE);
+            }
+        }
+    } else {
+        // Preserve the original pairing even across packed row boundaries.
+        for (size_t i=0;i<count;) {
+            uintptr_t at=base+map[i];
+            if (!(at&7) && i+1<count && map[i+1]==map[i]+4u) {
+                runtime_store_once((void *)at,pixels+4*i,8);
+                i+=2;
+            } else {
+                runtime_store_once((void *)at,pixels+4*i,4);
+                i++;
+            }
         }
     }
     read_unlock();

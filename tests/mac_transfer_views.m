@@ -27,10 +27,10 @@ int main(int argc,const char **argv) { @autoreleasepool {
     G3TransferPlane plane={0};
     CHECK(!g3TransferPlanePrepare(&plane,d,2048,720,0));
     const unsigned sizes[][2]={{16,8},{4096,248},{64,8},{4096,208},{4096,248},
-                               {1664,720},{1664,720},{1664,720},{1024,512}};
+                               {1664,720},{1664,720},{1664,720},{1024,512},{1664,720}};
     for (unsigned k=0;k<sizeof(sizes)/sizeof(sizes[0]);++k) @autoreleasepool {
-        BOOL flat=k>=5;
-        unsigned w=sizes[k][0],h=sizes[k][1],row=w*(flat ? 4 : 16);
+        BOOL flat=k>=5 && k<=8, padded=k==9;
+        unsigned w=sizes[k][0],h=sizes[k][1],row=w*(flat || padded ? 4 : 16);
         id<MTL4ArgumentTable> table=[d newArgumentTableWithDescriptor:td error:NULL];
         id<MTLResidencySet> set=[d newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:NULL];
         id<MTL4CommandBuffer> cb=[d newCommandBuffer];
@@ -48,7 +48,8 @@ int main(int argc,const char **argv) { @autoreleasepool {
                 [table setTexture:views[i].gpuResourceID atIndex:i];
             }
         } else for (unsigned i=0;i<2;i++) {
-            MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint
+            MTLPixelFormat format=padded ? MTLPixelFormatRGBA8Uint : MTLPixelFormatRGBA32Uint;
+            MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                 width:w height:h mipmapped:NO];
             desc.storageMode=MTLStorageModeShared;
             desc.usage=i ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead;
@@ -56,13 +57,13 @@ int main(int argc,const char **argv) { @autoreleasepool {
             views[i]=g3TransferView(d,desc,&buffers[i],row);
             CHECK(views[i] && views[i].buffer==buffers[i] && views[i].bufferBytesPerRow==row);
             CHECK(buffers[i].length>=row*h && buffers[i].length<=16*1024*1024);
-            if (k>=2) CHECK(prior==buffers[i]);
+            if (k>=2 && !padded) CHECK(prior==buffers[i]);
             [set addAllocation:buffers[i]];
             [table setTexture:views[i].gpuResourceID atIndex:i];
         }
         CHECK(buffers[0]!=buffers[1]);
         uint32_t *src=buffers[0].contents,*dst=buffers[1].contents;
-        if (!flat) for (unsigned j=0;j<w*h*4;j++) src[j]=j*2654435761u+k;
+        if (!flat) for (unsigned j=0;j<row*h/4;j++) src[j]=j*2654435761u+k;
         memset(dst,0xcc,buffers[1].length);
         [set commit];
         [cb beginCommandBufferWithAllocator:allocator];
@@ -79,6 +80,17 @@ int main(int argc,const char **argv) { @autoreleasepool {
         [q signalEvent:done value:k+1];
         CHECK([done waitUntilSignaledValue:k+1 timeoutMS:5000]);
         CHECK(!memcmp(src,dst,row*h));
+        if (padded) {
+            // Compare the old packed readback with the same rectangle
+            // at its actual buffer pitch, including the last visible row.
+            unsigned visible=1564*4;
+            NSMutableData *packed=[NSMutableData dataWithLength:visible*h];
+            [views[1] getBytes:packed.mutableBytes bytesPerRow:visible
+                      fromRegion:MTLRegionMake2D(0,0,1564,h) mipmapLevel:0];
+            for (unsigned y=0;y<h;y++)
+                CHECK(!memcmp((const uint8_t *)packed.bytes+y*visible,dst+y*w,visible));
+            continue;
+        }
         if (flat) {
             CHECK(dst[0]==(k==5 ? 0 : 0x12345678u));
             MTLRegion full=MTLRegionMake2D(0,0,w,h);

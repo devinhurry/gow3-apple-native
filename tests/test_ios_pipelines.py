@@ -321,7 +321,7 @@ class MetalPipelineCache(unittest.TestCase):
             for i in range(2):
                 proof = one("warm-prefetch", i)
                 self.assertRegex(proof, r"hit=1 compiled=0")
-                self.assertRegex(proof, r"beforeDemand=0")
+                self.assertRegex(proof, r"libraryBuilds=2 beforeDemand=2")
                 self.assertEqual((root / f"checked-cold-{i}.gpu").read_bytes(),
                                  (root / f"checked-warm-prefetch-{i}.gpu").read_bytes())
 

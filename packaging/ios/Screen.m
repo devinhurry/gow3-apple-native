@@ -108,8 +108,8 @@ extern int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t si
 extern int runtime_memory_uniform32(uintptr_t address,size_t bytes,uint32_t *pixel,uint64_t *physical);
 extern uint64_t runtime_memory_metal_generation(void);
 extern int runtime_memory_metal_window(uintptr_t address,uint64_t bytes,uint64_t *physical,uint64_t *capacity);
-extern int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,size_t count,
-                                          const uint8_t *packed,uint64_t *physical);
+extern int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,unsigned width,unsigned height,
+                                          const uint8_t *pixels,size_t pitch,uint64_t *physical);
 extern int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t count,
                                              const void *packed,size_t packedBytes,size_t *completed,
                                              uint64_t *physical);
@@ -1699,6 +1699,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     NSMutableArray *objects=[NSMutableArray arrayWithObjects:table,set,commands,pipeline,nil];
     id<MTLTexture> output=nil;
     const uint8_t *result=NULL;
+    size_t resultPitch=0;
     __attribute__((objc_precise_lifetime)) NSMutableData *pixels=_transferScratch;
     __block NSData *offsets=nil;
     BOOL (^prepareDestination)(void)=nil;
@@ -1791,27 +1792,36 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
                                                                             width:w height:h mipmapped:NO];
         tDesc.storageMode=MTLStorageModeShared;
         tDesc.usage=i ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead;
-        // Full, tightly packed integer copies need no texture conversion.
-        // Keep subrectangles and tiled surfaces on the region path below.
+        // For large tiled outputs, let the original CS write a linear
+        // shared view. Preserve the descriptor width, including padding.
+        // The serial worker waits for completion before consuming the view.
         const size_t packed=(size_t)row*height;
-        if (mode==8 && width==w && height==h && row==stride &&
-            format==MTLPixelFormatRGBA32Uint && packed<=16u*1024*1024) {
+        BOOL tiledOutput=i && mode==14 && format==MTLPixelFormatRGBA8Uint && !x && !y &&
+            !(width&1) && packed>=1024*1024 && (size_t)w*h*4<=G3TransferCacheLimit;
+        BOOL linearCopy=mode==8 && width==w && height==h && row==stride &&
+            format==MTLPixelFormatRGBA32Uint && packed<=16u*1024*1024;
+        if (tiledOutput || linearCopy) {
+            NSUInteger pitchBytes=tiledOutput ? (NSUInteger)w*4 : row;
             NSUInteger align=[_device minimumLinearTextureAlignmentForPixelFormat:format];
 #if defined(G3_HOST_EOP_PROBE)
             if (g3FixedActive()) align=0; // The transfer buffer would be overwritten before replay.
 #endif
-            if (align && row%align==0) {
-                id<MTLTexture> view=g3TransferView(_device,tDesc,&_transferBuffers[i],row);
-                if (!view) return NO;
-                id<MTLBuffer> buffer=_transferBuffers[i];
-                if (i) result=buffer.contents;
-                else runtime_memory_read_backing(address,buffer.contents,packed);
-                [set addAllocation:buffer];
-                [objects addObject:buffer];
-                [objects addObject:view];
-                G3_GRAPH(g3GraphImage("transfer",i,view));
-                [table setTexture:view.gpuResourceID atIndex:i];
-                continue;
+            if (align && pitchBytes%align==0) {
+                id<MTLTexture> view=g3TransferView(_device,tDesc,&_transferBuffers[i],pitchBytes);
+                if (!view && linearCopy) return NO;
+                if (view) {
+                    id<MTLBuffer> buffer=_transferBuffers[i];
+                    if (i) {
+                        result=buffer.contents;
+                        resultPitch=pitchBytes;
+                    } else runtime_memory_read_backing(address,buffer.contents,packed);
+                    [set addAllocation:buffer];
+                    [objects addObject:buffer];
+                    [objects addObject:view];
+                    G3_GRAPH(g3GraphImage("transfer",i,view));
+                    [table setTexture:view.gpuResourceID atIndex:i];
+                    continue;
+                }
             }
         }
         id<MTLTexture> image=[_device newTextureWithDescriptor:tDesc];
@@ -1891,10 +1901,20 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         result=pixels.bytes;
     }
     const size_t pixelCount=(size_t)width*height;
-    if (unchanged || (map && texel==4 && runtime_memory_write_pixels32(draw->address,map,pixelCount,result,&base))) {
+    if (unchanged || (map && texel==4 && runtime_memory_write_pixels32(draw->address,map,width,height,
+                                                                       result,resultPitch ?: row,&base))) {
         [_replay wrotePixels32:map count:pixelCount physicalBase:base];
         if (_traceFetch) ++_pinnedTransfers;
     } else {
+        // The fragmented/traced writer accepts packed input only.
+        if (resultPitch && resultPitch!=row) {
+            size_t packed=(size_t)row*height;
+            if (pixels.length<packed) pixels=[[NSMutableData alloc] initWithLength:packed];
+            if (!pixels) return NO;
+            uint8_t *dst=pixels.mutableBytes;
+            for (unsigned y=0;y<height;y++) memcpy(dst+(size_t)y*row,result+y*resultPitch,row);
+            result=dst;
+        }
     /* G3_TRANSFER_WRITEBACK_BEGIN */
         // One logical run per linear row, or per consecutive set of tiled
         // texels. Never write padding. Publish only the successfully stored

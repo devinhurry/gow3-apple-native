@@ -385,9 +385,20 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     [p waitUntilIdle];
     NSArray<NSData *> *restored=[p acceptedLiveVariantRecords];
     CHECK([restored containsObject:record]==warm);
-    // An indexed descriptor needs no PSO or library until demand.
+    // An indexed PSO alone does not trigger compilation. Releasing the
+    // startup observer lets recent libraries warm without delaying play.
+    CHECK(!atomic_load(&direct->count) && !atomic_load(&direct->libraryCount));
+    if (predictive) {
+        direct->blockFirstLibrary=YES;
+        [p observeStartupWarmup:^(NSUInteger done,NSUInteger total,NSUInteger failed) {
+            (void)done; (void)total; (void)failed;
+        }];
+        CHECK(WAIT(direct->libraryStarted,5));
+        dispatch_semaphore_signal(direct->releaseLibrary);
+        [p waitUntilIdle];
+    }
     int before=atomic_load(&direct->libraryCount);
-    CHECK(!atomic_load(&direct->count) && before==0);
+    CHECK(before==(predictive ? 2 : 0));
     NSString *name=nil;
     id<MTLLibrary> live=[p liveVariantLibraryForRecord:record entryName:&name];
     CHECK(live && name && ![name isEqual:@"g3_live"] && [live.functionNames containsObject:name]);
@@ -414,11 +425,11 @@ static int checkedLiveRound(NSString *phase,NSURL *root,id<MTLDevice> device,id<
     if (!corrupt) CHECK(p.compileCounts.demandLive==(warm ? 0u : 1u));
     CHECK(libraries.warm==(unsigned)before);
     CHECK(libraries.warm+libraries.demand==(unsigned)atomic_load(&direct->libraryCount));
-    CHECK(libraries.knownSource==(unsigned)warm);
+    CHECK(libraries.knownSource==(predictive ? 2u : (unsigned)warm));
     CHECK(!atomic_load(&direct->count));
     if (warm) {
         CHECK(stats.renderHits==1 && !stats.compiled && !stats.saved);
-        CHECK(atomic_load(&direct->libraryCount)==1);
+        CHECK(atomic_load(&direct->libraryCount)==(predictive ? 2 : 1));
     } else if (!corrupt) CHECK(!stats.renderHits && stats.compiled==1 && stats.saved==1);
     printf("checked %s variant=%u hit=%llu compiled=%llu saved=%llu libraryBuilds=%d beforeDemand=%d entry=%s\n",
            phase.UTF8String,variant,(unsigned long long)stats.renderHits,(unsigned long long)stats.compiled,

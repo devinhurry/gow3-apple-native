@@ -312,7 +312,7 @@ static char g3PsoWarmQueueKey;
     dispatch_group_t _loaded, _warmJobs;
     dispatch_semaphore_t _warmSlots;
     NSCondition *_startup;
-    BOOL _startupPlanned, _startupCancelled, _startupFinished;
+    BOOL _startupPlanned, _startupCancelled, _startupFinished, _librariesScheduled;
     NSUInteger _startupDone, _startupTotal, _startupFailed;
     BOOL _writeScheduled, _batchWrites, _visible, _prewarmManifest, _cancelWarm;
     NSUInteger _runningDemand;
@@ -1152,6 +1152,23 @@ static NSArray *g3ReadRow(NSData *data,NSRange range) {
 #define g3StartupLog(fmt,...) fprintf(stderr,fmt "\n",##__VA_ARGS__)
 #endif
 
+// Even an indexed PSO needs its exact MTLLibrary to construct the descriptor.
+// Rebuild recent validated libraries during the intro, off the startup barrier.
+// Use the existing per-source publisher so a draw can join the same build.
+- (void)warmRecentLibraries {
+    const uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    unsigned remaining=192;
+    for (NSData *record in _liveInputs) @autoreleasepool {
+        [_lock lock];
+        while (!_cancelWarm && _runningDemand) [_lock wait];
+        BOOL cancelled=_cancelWarm;
+        [_lock unlock];
+        if (cancelled || !remaining || clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start>=15*NSEC_PER_SEC) break;
+        --remaining;
+        [self liveVariantLibraryForRecord:record entryName:NULL];
+    }
+}
+
 - (void)observeStartupWarmup:(void (^)(NSUInteger, NSUInteger, NSUInteger))progress {
     [self observeStartupWarmup:progress archiveProgress:nil];
 }
@@ -1184,7 +1201,15 @@ static NSArray *g3ReadRow(NSData *data,NSRange range) {
             if (!planned) progress(0,0,0);
             else if (total) archiveProgress(done,total,failed);
         }
-        if (finished) return;
+        if (finished) {
+            [_startup lock];
+            if (!_startupCancelled && !_librariesScheduled && _archive && _liveInputs.count) {
+                _librariesScheduled=YES;
+                dispatch_async(_warmQueue,^{ [self warmRecentLibraries]; });
+            }
+            [_startup unlock];
+            return;
+        }
         reported=done;
         reportedFailed=failed;
         reportedPlan=planned;
