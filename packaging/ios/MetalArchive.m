@@ -103,6 +103,45 @@ static int openChild(int parent, NSString *name, BOOL create) {
     return openat(parent,name.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 }
 
+// The public binaries survive a Caches purge. Keep their private proof,
+// routing index and live shader inputs together in non-backed-up storage.
+NSURL *g3PreparePhoneMetalStorage(NSURL *legacy, NSURL *support) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if (!support.isFileURL || ![fm createDirectoryAtURL:support withIntermediateDirectories:YES
+                                            attributes:nil error:nil]) return nil;
+    NSURL *root=[support URLByAppendingPathComponent:@"GOW3Metal4" isDirectory:YES];
+    int parent=g3OpenMetalDirectory(AT_FDCWD,support.fileSystemRepresentation);
+    int dest=openChild(parent,root.lastPathComponent,YES);
+    if (parent>=0) close(parent);
+    if (dest<0) return nil;
+    BOOL ok=[root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    int source=-1;
+    if (legacy.isFileURL) {
+        source=g3OpenMetalDirectory(AT_FDCWD,legacy.fileSystemRepresentation);
+        if (source<0 && errno!=ENOENT) ok=NO;
+    }
+    // Move each known directory atomically. A restart between moves resumes
+    // the second one. Never replace a newer destination or follow a link.
+    for (NSString *leaf in @[@"pso-integrity",@"live-variants-v1"]) {
+        if (!ok) break;
+        const char *name=leaf.fileSystemRepresentation;
+        struct stat st;
+        if (!fstatat(dest,name,&st,AT_SYMLINK_NOFOLLOW)) {
+            ok=S_ISDIR(st.st_mode) && st.st_uid==geteuid();
+            continue;
+        }
+        if (errno!=ENOENT) { ok=NO; break; }
+        if (source<0) continue;
+        if (fstatat(source,name,&st,AT_SYMLINK_NOFOLLOW)) { ok=errno==ENOENT; continue; }
+        ok=S_ISDIR(st.st_mode) && st.st_uid==geteuid() &&
+           !renameatx_np(source,name,dest,name,RENAME_EXCL);
+        if (ok) g3CacheLog("pso-storage-migrated folder=%s",name);
+    }
+    if (source>=0) close(source);
+    close(dest);
+    return ok ? root : nil;
+}
+
 int g3OpenShaderCacheFolder(NSURL *folder,BOOL archive,BOOL create) {
     NSURL *visible=archive ? folder.URLByDeletingLastPathComponent : folder;
     if (!visible.isFileURL || ![visible.lastPathComponent isEqual:@"shader-cache"] ||
@@ -331,18 +370,8 @@ static size_t archiveSize(NSURL *url) {
 - (NSArray<NSString *> *)fileNames {
     if (!_trustedDirectory)
         return [NSFileManager.defaultManager contentsOfDirectoryAtPath:_root.path error:nil];
-    int fd=openat(_publicFD,".",O_DIRECTORY|O_RDONLY|O_CLOEXEC);
-    if (fd<0) return nil;
-    DIR *dir=fdopendir(fd);
-    if (!dir) { close(fd); return nil; }
-    NSMutableArray *names=[NSMutableArray array];
-    struct dirent *entry;
-    while ((entry=readdir(dir))) {
-        NSString *name=@(entry->d_name);
-        if ([self isManagedName:name]) [names addObject:name];
-    }
-    closedir(dir);
-    return names;
+    // A partial listing must never prune receipts for the unread tail.
+    return g3MetalNames(_publicFD);
 }
 
 - (BOOL)saveReceipts {
@@ -440,9 +469,10 @@ static BOOL validIndexKey(id key) {
     return archive;
 }
 
-- (void)refreshFiles {
+- (BOOL)refreshFiles {
     NSArray *names=[self fileNames];
-    if (!names) return;
+    if (!names) { g3CacheLog("pso-archive-scan-failed"); return NO; }
+    NSUInteger missingProof=0,unverified=0,rejected=0;
     NSString *prefix=[_identity stringByAppendingString:@"."];
     NSMutableSet *retained=[NSMutableSet set];
     NSMutableArray<G3ArchiveFile *> *snapshot=[NSMutableArray array];
@@ -450,26 +480,30 @@ static BOOL validIndexKey(id key) {
     // invalidate an older batch containing hundreds of still-needed PSOs.
     for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)].reverseObjectEnumerator) {
         if (![self isManagedName:name]) continue;
-        if (_trustedDirectory && !_receipts[name]) continue;
-        if (![name hasPrefix:prefix]) {
-            [retained addObject:name];
-            continue;
-        }
+        if (_trustedDirectory && !_receipts[name]) { ++missingProof; continue; }
+        // A failed snapshot or Metal open can be temporary. Retain proof
+        // for a retry, but never route a lookup through a failed file.
+        [retained addObject:name];
+        if (![name hasPrefix:prefix]) continue;
         G3ArchiveFile *record=_opened[name];
+        // Retry a rejected file on the next launch, not after every batch.
+        if (!record && _usable && _trustedDirectory) continue;
         if (!record) {
             size_t bytes=0;
             if (_trustedDirectory) record=[self verifiedPublicFile:name size:&bytes];
             else if (archiveSize([_root URLByAppendingPathComponent:name])) record=[G3ArchiveFile new];
-            if (!record) continue;
+            if (!record) { ++unverified; continue; }
             [self restoreIndexFor:record name:name];
-            if (![self archiveForFile:record]) continue;
+            if (![self archiveForFile:record]) { ++rejected; continue; }
             _opened[name]=record;
         }
-        [retained addObject:name];
         [snapshot addObject:record];
     }
     for (NSString *name in _opened.allKeys) if (![retained containsObject:name]) [_opened removeObjectForKey:name];
     if (_trustedDirectory) {
+        if (!_usable) g3CacheLog("pso-archive-scan files=%lu receipts=%lu noReceipt=%lu unverified=%lu metalRejected=%lu",
+            (unsigned long)(retained.count+missingProof),(unsigned long)_receipts.count,
+            (unsigned long)missingProof,(unsigned long)unverified,(unsigned long)rejected);
         BOOL changed=NO;
         for (NSString *name in _receipts.allKeys) if (![retained containsObject:name]) {
             [_receipts removeObjectForKey:name]; changed=YES;
@@ -485,6 +519,7 @@ static BOOL validIndexKey(id key) {
     }
     _snapshot=[snapshot copy]; _unindexed=[unknown copy]; _byKey=lookup;
     [_lock unlock];
+    return YES;
 }
 
 // The receipt, not a filename or its age, establishes ownership. Only
@@ -558,15 +593,21 @@ static BOOL validIndexKey(id key) {
             }
             closedir(dir);
         } else if (scan>=0) close(scan);
-        if (!fstatat(_trustFD,_receiptURL.lastPathComponent.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW) &&
-            S_ISREG(st.st_mode) && st.st_size<=MaxMetadataBytes) {
-            NSDictionary *saved=[NSDictionary dictionaryWithContentsOfURL:_receiptURL];
+        // A temporary I/O failure must not turn the next write into a
+        // replacement of the entire receipt store with one new batch.
+        if (fstatat(_trustFD,_receiptURL.lastPathComponent.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW)) {
+            if (errno!=ENOENT) { g3CacheLog("pso-archive-receipt-stat-failed"); return; }
+        } else if (S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_size<=MaxMetadataBytes) {
+            NSData *data=[NSData dataWithContentsOfURL:_receiptURL];
+            if (!data) { g3CacheLog("pso-archive-receipt-read-failed"); return; }
+            NSDictionary *saved=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable
+                                                                          format:NULL error:nil];
             if ([saved isKindOfClass:NSDictionary.class] && saved.count<=MaxMetadataFiles) {
                 for (NSString *name in saved) if ([self isManagedName:name] &&
                     [saved[name] isKindOfClass:NSData.class] && [saved[name] length]==CC_SHA256_DIGEST_LENGTH)
                     _receipts[name]=saved[name];
-            }
-        }
+            } else g3CacheLog("pso-archive-receipt-invalid");
+        } else { g3CacheLog("pso-archive-receipt-unsafe"); return; }
     } else if (![NSFileManager.defaultManager createDirectoryAtURL:_root withIntermediateDirectories:YES
                          attributes:nil error:nil] || lstat(_root.fileSystemRepresentation,&st) || !S_ISDIR(st.st_mode)) return;
     // Remove private temporary files stranded by process death. We never
@@ -586,7 +627,7 @@ static BOOL validIndexKey(id key) {
     if (maintenance) dispatch_group_wait(maintenance,DISPATCH_TIME_FOREVER);
     [self readIndex];
     NSUInteger obsolete=[self removeObsoleteArchives];
-    [self refreshFiles];
+    if (![self refreshFiles]) return;
     if (obsolete) {
         [self saveIndex];
         g3CacheLog("pso-archive-cleanup obsolete=%lu",(unsigned long)obsolete);
@@ -861,8 +902,7 @@ static BOOL validIndexKey(id key) {
     if (published) {
         _opened[name]=record;
         [_archives setObject:verified forKey:name];
-        [self refreshFiles];
-        epoch->published=_opened[name] && [self saveIndex];
+        epoch->published=[self refreshFiles] && _opened[name] && [self saveIndex];
         if (epoch->published) atomic_fetch_add_explicit(&_saved,1,memory_order_relaxed);
 #if TARGET_OS_IOS
         G3ArchiveCounts c=self.counts;

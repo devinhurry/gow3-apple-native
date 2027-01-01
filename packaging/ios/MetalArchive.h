@@ -4,6 +4,9 @@
 // Call once before the first Metal device, from the Play entry point.
 void g3StartMetalCacheMaintenance(void);
 
+// iOS only in production. Separate roots allow isolated Mac migration tests.
+NSURL *g3PreparePhoneMetalStorage(NSURL *legacy, NSURL *support);
+
 // The selected shader-cache and its archive child are each opened without
 // following links. Caller owns the descriptor (or -1 on failure).
 int g3OpenShaderCacheFolder(NSURL *folder, BOOL archive, BOOL create);

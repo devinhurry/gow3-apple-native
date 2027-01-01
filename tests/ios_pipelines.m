@@ -1209,10 +1209,20 @@ static int splitArchiveRound(NSString *mode,NSURL *root,id<MTLDevice> device,id<
         [tsv appendFormat:@"%@\t%@\n",row.count==3 ? @"C" : @"R",[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
     }
     CHECK([tsv writeToURL:manifest atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    // Seed the pre-upgrade phone layout, then run the production migration
+    // on each subsequent launch with isolated container roots.
+    NSURL *privateRoot=[root URLByAppendingPathComponent:@"Caches/GOW3Metal4" isDirectory:YES];
+    if (![mode isEqual:@"split-cold"]) {
+        privateRoot=g3PreparePhoneMetalStorage(privateRoot,
+            [root URLByAppendingPathComponent:@"Application Support" isDirectory:YES]);
+        CHECK(privateRoot);
+        NSNumber *excluded=nil;
+        CHECK([privateRoot getResourceValue:&excluded forKey:NSURLIsExcludedFromBackupKey error:nil] && excluded.boolValue);
+    }
     G3MetalPipelines *p=[[G3MetalPipelines alloc] initWithDevice:device compiler:(id)direct
         guest:library supplement:nil guestData:bytes supplementData:nil manifestURL:manifest
         archiveDirectory:[cache URLByAppendingPathComponent:@"pso_archive"]
-        trustedDirectory:[root URLByAppendingPathComponent:@"private" isDirectory:YES]];
+        trustedDirectory:[privateRoot URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES]];
     __block NSUInteger ready=0;
     [p observeStartupWarmup:^(NSUInteger done, NSUInteger total, NSUInteger failed) {
         if (total==2 && !failed) ready=done;
@@ -1254,6 +1264,13 @@ int main(int argc, const char *argv[]) {
         CHECK(!verifyPreparationAttempt());
         CHECK(!testNextBlend());
         if (argc != 3 && argc != 4 && argc != 5) return 2;
+        if (argc==4 && !strcmp(argv[3],"phone-storage")) {
+            NSURL *root=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+            NSURL *result=g3PreparePhoneMetalStorage([root URLByAppendingPathComponent:@"Caches/GOW3Metal4"],
+                                                     [root URLByAppendingPathComponent:@"Application Support"]);
+            puts(result ? "ready" : "unavailable");
+            return 0;
+        }
         if (argc==4 && !strcmp(argv[3],"maintenance")) {
             int app=g3OpenMetalDirectory(AT_FDCWD,argv[2]);
             CHECK(app>=0);

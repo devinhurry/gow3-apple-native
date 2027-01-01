@@ -368,6 +368,17 @@ static char g3PsoWarmQueueKey;
     if (storage) {
         cacheParent=documents ?: [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
                                                                        inDomains:NSUserDomainMask].firstObject;
+        if (binary) {
+            NSURL *support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                               inDomains:NSUserDomainMask].firstObject;
+            NSURL *persistent=g3PreparePhoneMetalStorage(privateFolder,support);
+            if (persistent) privateFolder=persistent;
+            else {
+                // Don't fork an existing receipt store on a transient error.
+                g3_mobile_log("pso-storage-unavailable archive=0");
+                binary=NO;
+            }
+        }
         trust=[privateFolder URLByAppendingPathComponent:@"pso-integrity" isDirectory:YES];
     }
 #else

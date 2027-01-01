@@ -17,7 +17,9 @@
 
 按 nxnative 的 manifest 做法，`G3_PSO_MANIFEST=0` 不从磁盘启动预热，但普通 Play 仍在运行时记录成功的描述。写入时在独立的非阻塞文件租约下合并 TSV 旧行和本轮新行，不截掉本轮没遇到的旧行（仍受原文件/条数预算限制），不因此编译旧行。默认关闭的跑分、首战诊断和独立探针如果两项均未开启，不读取或创建缓存目录；显式开启任一功能才使用对应的本机缓存。两项都关时，两端仍按需编译，成功的可编码 render/compute PSO 继续在进程内去重与使用；普通 Play 的运行时 TSV 记录不因两项都关而停止。
 
-归档开启用原有的本机存储和身份校验：Mac `~/Library/Caches/GOW3Metal4/mac-metal4-pso-v1`、iPhone `Documents/shader-cache` 与私有 Caches 收据。二进制关闭不读取或改写 `pso_archive` 和私有归档收据；同一份设备本地 `shader-cache/pso_user.tsv` 仍可执行独立预热。归档或 TSV 不可用时继续照原描述按需编译，互不作为开启条件。旧 Mac `pipeline-manifest-v1.json` 整文件读取、写入和迁移逻辑已删除。TSV 保留调用标签以便诊断。共享缓存按完整描述和函数身份去重。
+Mac 将归档和收据放在同一处 `~/Library/Caches/GOW3Metal4/mac-metal4-pso-v1`。iPhone 归档位于 `Documents/shader-cache`，私有收据、索引和现场着色器记录保存在排除备份的 `Library/Application Support/GOW3Metal4`。这样 iOS [清理 Caches](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html) 时不会单独丢掉验证归档所需的文件。首次开启归档时逐目录迁移旧版 `Caches/GOW3Metal4` 下的 `pso-integrity` 和 `live-variants-v1`，中断后可继续，已有目标不覆盖。
+
+二进制关闭不读取或改写 `pso_archive` 和私有归档收据。同一份设备本地 `shader-cache/pso_user.tsv` 仍可执行独立预热。归档或 TSV 不可用时继续照原描述按需编译，互不作为开启条件。旧 Mac `pipeline-manifest-v1.json` 整文件读取、写入和迁移逻辑已删除。TSV 保留调用标签以便诊断。共享缓存按完整描述和函数身份去重。
 
 两端实际复用同一描述符键/队列、局部 Metal 编译、二进制捕获/回读、大小上限和普通编译回退。Mac 单独按平台/SDK/Clang、系统确切 build（Apple GPU 驱动随系统发布）、Metal 设备架构/名称/registry ID、实际 guest/supplement metallib 的内容及描述符 ABI 匹配；系统、工具链、库或设备变了均可失效。仍要求 Metal 4 设备与 API 接受归档。禁止把归档作为跨平台拷贝或发布物，不把它与按 SDK 生成的 metallib 混淆。Apple 文档：[MTL4Archive](https://developer.apple.com/documentation/metal/mtl4archive)、[MTL4PipelineDataSetSerializer](https://developer.apple.com/documentation/metal/mtl4pipelinedatasetserializer)。
 

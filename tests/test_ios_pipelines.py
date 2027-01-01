@@ -120,7 +120,33 @@ class MetalPipelineCache(unittest.TestCase):
             self.assertTrue((scratch / "gpuarchiver-000111").is_symlink())
             self.assertEqual(external.read_bytes(), b"outside")
             self.assertTrue((driver / "unrelated/functions.list").is_file())
+            for location in ("Caches","Application Support"):
+                blocked=base/("linked-"+location)
+                leaf=blocked/location/"GOW3Metal4/pso-integrity"
+                leaf.parent.mkdir(parents=True)
+                leaf.symlink_to(driver, target_is_directory=True)
+                result=self.run_command(str(app),str(lib),str(blocked),"phone-storage")
+                self.assertEqual(result.stdout.strip(),"unavailable")
+                self.assertTrue(leaf.is_symlink())
+            # Two opens around an upgrade cannot replace the same receipt.
+            concurrent=base/"concurrent"
+            before=concurrent/"Caches/GOW3Metal4/pso-integrity"
+            before.mkdir(parents=True)
+            (before/"receipts.plist").write_bytes(b"original")
+            args=[app,lib,concurrent,"phone-storage"]
+            with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as other:
+                self.run_command(*args)
+                other.communicate(timeout=10)
+                self.assertEqual(other.returncode,0)
+            self.assertEqual(self.run_command(*args).stdout.strip(),"ready")
+            after=concurrent/"Application Support/GOW3Metal4/pso-integrity"
+            self.assertEqual((after/"receipts.plist").read_bytes(),b"original")
+            self.assertFalse(before.exists())
             cache=base/"isolated"
+            legacy=cache/"Caches/GOW3Metal4"
+            support=cache/"Application Support/GOW3Metal4"
+            receipt=Path("pso-integrity/receipts.plist")
+            live=Path("live-variants-v1/probe")
             expected={"split-cold":"archived=2 persisted=1","split-warm":"archived=0 persisted=0",
                       "split-corrupt":"archived=2 persisted=1"}
             for mode,prefix in expected.items():
@@ -133,6 +159,38 @@ class MetalPipelineCache(unittest.TestCase):
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn(prefix+" exact-reimports=2 no-stage1-residency live-count=2",result.stdout)
                 print(result.stdout.strip())
+                if mode=="split-cold":
+                    proof=(legacy/receipt).read_bytes()
+                    (legacy/live).parent.mkdir(mode=0o700)
+                    (legacy/live).write_bytes(b"live fixture")
+                    (legacy/"unrelated").touch()
+                if mode=="split-warm":
+                    self.assertEqual((support/receipt).read_bytes(),proof)
+                    self.assertEqual((support/live).read_bytes(),b"live fixture")
+                    self.assertEqual(list(legacy.iterdir()),[legacy/"unrelated"])
+                    # A partial migration can restart with only live inputs left.
+                    (support/live).parent.rename((legacy/live).parent)
+                    (legacy/receipt).parent.mkdir()
+                    (legacy/receipt).write_bytes(b"stale")
+                    self.run_command(str(app),str(lib),str(cache),mode,env=env)
+                    self.assertEqual((support/receipt).read_bytes(),proof)
+                    self.assertEqual((support/live).read_bytes(),b"live fixture")
+                    self.assertEqual((legacy/receipt).read_bytes(),b"stale")
+                    shutil.rmtree(cache/"Caches")
+                    warm=self.run_command(str(app),str(lib),str(cache),mode,env=env)
+                    self.assertIn("archived=0 persisted=0 exact-reimports=2",warm.stdout)
+                    self.assertFalse(legacy.exists())
+                    self.assertEqual((support/live).read_bytes(),b"live fixture")
+                    # A valid binary without private proof cannot be imported.
+                    (support/receipt).unlink()
+                    missing=self.run_command(str(app),str(lib),str(cache),"split-corrupt",env=env)
+                    self.assertIn("noReceipt=1",missing.stderr)
+                    self.assertIn("archived=2 persisted=1",missing.stdout)
+                    orphan,=plistlib.loads(proof)
+                    (cache/"Documents/shader-cache/pso_archive"/orphan).unlink()
+                if mode=="split-corrupt":
+                    self.assertIn("unverified=1",result.stderr)
+                    self.assertIn(archive.name,plistlib.loads((support/receipt).read_bytes()))
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-warm.gpu").read_bytes())
             self.assertEqual((cache/"split-cold.gpu").read_bytes(),(cache/"split-corrupt.gpu").read_bytes())
             self.run_command(str(app), str(lib), str(base / "paused"), "paused-writer", env=env)
