@@ -170,13 +170,16 @@ def bundled_seed(touchnx, image, shader_id, *, source_dir=None):
     entries = resources(touchnx).dm_entries(image)
     seed = repository_seed(shader_id)
     spartan = None
+    sidecar = (source_dir or image.parent) / (shader_id + ".tsv")
     if shader_id == SPARTAN_SHADER_ID:
         path = spartan_seed_path()
-    elif index.MEMBER in entries and any(
-            obj[6] == index.SINGLE_FRAGMENT for obj in index.tables(entries[index.MEMBER])[1]):
+    elif index.MEMBER in entries and (sidecar.exists() or sidecar.is_symlink() or any(
+            obj[6] == index.SINGLE_FRAGMENT for obj in index.tables(entries[index.MEMBER])[1])):
+        # Refreshed vertex libraries can also carry a re-keyed descriptor
+        # list on an image without single-sample fragment variants.
         # A converted image and its descriptor list travel together until
         # signing. An absent or stale sidecar must not disable prewarming.
-        path = (source_dir or image.parent) / (shader_id + ".tsv")
+        path = sidecar
     else:
         path = None
     if path is not None:

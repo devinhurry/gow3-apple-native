@@ -22,13 +22,14 @@ import complete_shaders as batch
 from play_deps import shader_libraries
 import prebake_index as index
 from prebake_metal import PrebakeMetal
+from vertex_lighting import uniform_lights
 import static_fragment
 import static_mesh
 
 HERE = Path(__file__).resolve().parent
 
 
-def bridge(deps, work):
+def bridge(deps, work, *, tune=True):
     host = deps / "shaders-macosx/gcn/gcn_build_id.h"
     target = deps / "shaders-iphoneos/gcn/gcn_build_id.h"
     if host.read_bytes() != target.read_bytes():
@@ -38,10 +39,10 @@ def bridge(deps, work):
                     "-I", deps/"ps4-native-mac/3rdparty/gcn-recompiler/include",
                     "-I", deps/"spirv-cross", HERE/"PrebakeTool.cpp", *shader_libraries(deps, "macosx"),
                     "-framework", "Foundation", "-framework", "Metal", "-lz", "-o", path], check=True)
-    return source_reader(path)
+    return source_reader(path, tune=tune)
 
 
-def source_reader(path):
+def source_reader(path, *, tune=True):
     fn = ctypes.CDLL(str(path)).g3PrebakeSource
     fn.restype = ctypes.c_char_p
     fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_bool, ctypes.c_uint64,
@@ -53,7 +54,7 @@ def source_reader(path):
                     len(job["code"]), why, len(why))
         if not result:
             raise ValueError(why.value.decode(errors="replace") or "Restoring specialization failed")
-        return result
+        return uniform_lights(result) if tune and job["stage"] == "vertex" else result
     return source
 
 

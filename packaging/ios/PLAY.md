@@ -222,6 +222,27 @@ to build the supplement. The new bank lives in the external image, changes
 its fingerprint and requires a matching app build. Reuse the same image
 for Mac replay. Keep the old image for previously paired apps.
 
+New offline GCN vertex builds use Metal constant memory for the recognized
+five-loop light table and its read-only material parameters. The bone table
+and aliased material arguments retain their original address spaces. To
+refresh an existing combined Play image, use its original requirements
+manifest and matching GCN build. Choose a new output directory.
+
+```sh
+python3 packaging/ios/refresh_lights.py \
+  --image "$IN/shaders.img" --requirements "$IN/required.json" \
+  --deps "$DEPS" --touchnx "$TOUCHNX" \
+  --work "$OUT/_ios-arm64-build/light-cache" --out "$OUT/lights"
+```
+
+The refresh preserves GCN blobs and routes, recompiles matching vertices
+offline and validates the remapped PSO list against the new exports. The
+original image's bundled seed is read automatically. To include an additional
+verified seed for that exact input, pass `--extra-seed "$IN/pso_manifest.tsv"`.
+Keep the generated `<shader_id>.tsv` beside the new image when present.
+Build Play with `--shaders "$OUT/lights/shaders.img"` on both platforms.
+An app-only build with the original image keeps the original light shaders.
+
 To inspect the fingerprint or package existing iPhoneOS compiler output
 separately, use the following commands.
 

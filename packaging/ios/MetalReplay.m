@@ -885,8 +885,12 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
 // nxnative sub_cut_ and rx_inflight. All segments share this generation's
 // allocator and resident pages. Only the final command advances the guest
 // timeline, releases references and allows the allocator to be reset.
-- (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits {
+- (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits singleColorDepth:(BOOL)singleColorDepth {
     int n=pass_split_draws(),limit=pass_split_max();
+    // Several hundred draws can remain after the two normal cuts. On a
+    // single-sample color/depth pass amortize another store/load over three
+    // full segments. _aheadDraws is zero for explicit limits and merging.
+    if (_aheadDraws && _recording && singleColorDepth && draws>=192 && limit==2) limit=5;
     if (n<=0 || (limit>0 && splits>=(unsigned)limit) ||
         _cut.draws+draws-_cut.start<(unsigned)n) return 0;
     G3Cut future=_cut;

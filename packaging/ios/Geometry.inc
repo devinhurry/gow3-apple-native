@@ -1406,7 +1406,8 @@ static bool g3LiveRead(void *ctx,uint64_t address,void *out,uint64_t length) {
     // slot until the independent flip queue has an exact producer ticket.
     if (slot==16 && _pass && _pass.draws && !_pass->skipSplit && (!_pass.visibility || !_strictWaits) &&
         !_pendingDepth && !((keepRun || shadowRun) && _pass->deferredCut)) {
-        unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits];
+        BOOL singleColorDepth=samples==1 && !_pass.visibility && !_pass->shadowDepth && color && depth;
+        unsigned n=[_replay splitThreshold:_pass.draws splits:_pass->splits singleColorDepth:singleColorDepth];
         unsigned tail=n ? g3SplitTail(n,_pass.draws,samples,_pass.visibility!=nil) : 0;
         if (tail) {
             G3Lookahead stop;

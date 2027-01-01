@@ -66,6 +66,13 @@ class ShaderImage(unittest.TestCase):
             seed.write_bytes(pso_seed.encode([row], sid))
             self.assertEqual(bundle(), seed.read_bytes())
 
+            # A vertex-only refresh may also carry an authenticated list.
+            with patch.object(prebake_index, "tables", return_value=([], [])):
+                self.assertEqual(bundle(), seed.read_bytes())
+                seed.write_bytes(pso_seed.encode([row], "6"*64))
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    bundle()
+
     def test_touchnx_ids_and_repacking(self):
         previous = self.base.read_bytes()
         pins = image.pack(self.tn, self.base, self.native, self.output)

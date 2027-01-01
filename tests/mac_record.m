@@ -608,7 +608,7 @@ static BOOL checkQueryLead(G3RecordCase *c,id<MTLDevice> device,id<MTLRenderPipe
     for (unsigned i=0;i<3;++i) {
         id<MTL4CommandBuffer> before=r.commands;
         CHECK(drawBatch(c,render,224));
-        CHECK(![r splitThreshold:224 splits:0]);
+        CHECK(![r splitThreshold:224 splits:0 singleColorDepth:NO]);
         CHECK([r cutAfterEncoder]);
         CHECK((r.commands!=before)==(ahead && i==1));
         CHECK(r.uploadEpoch==upload);
@@ -875,13 +875,15 @@ static BOOL exercise(id<MTLDevice> device,id<MTLRenderPipelineState> render,
         CHECK((a.replay.commands!=before)==expectCut);
         if (large && segment==0) {
             CHECK(published(1,NO));
-            CHECK(![a.replay splitThreshold:AheadDraws-1 splits:0]);
-            CHECK([a.replay splitThreshold:AheadDraws splits:0]==(ahead ? 128u : 0u));
-            CHECK(![a.replay splitThreshold:AheadDraws splits:2]);
+            CHECK(![a.replay splitThreshold:AheadDraws-1 splits:0 singleColorDepth:NO]);
+            CHECK([a.replay splitThreshold:AheadDraws splits:0 singleColorDepth:NO]==(ahead ? 128u : 0u));
+            CHECK(![a.replay splitThreshold:AheadDraws splits:2 singleColorDepth:NO]);
+            CHECK([a.replay splitThreshold:AheadDraws splits:2 singleColorDepth:YES]==(ahead ? 128u : 0u));
+            CHECK(![a.replay splitThreshold:AheadDraws splits:5 singleColorDepth:YES]);
         }
         if (ahead && segment==2) {
             CHECK(published(2,NO));
-            CHECK(![a.replay splitThreshold:AheadDraws splits:0]);
+            CHECK(![a.replay splitThreshold:AheadDraws splits:0 singleColorDepth:NO]);
         }
         CHECK(!atomic_load(&gCompleted[0]));
     }

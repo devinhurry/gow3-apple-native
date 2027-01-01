@@ -112,7 +112,7 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)waitLabel:(uintptr_t)address error:(NSError **)error;
 - (void)publishBeforePipelineWait;
 - (BOOL)cutAfterEncoder;
-- (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits;
+- (unsigned)splitThreshold:(unsigned)draws splits:(unsigned)splits singleColorDepth:(BOOL)singleColorDepth;
 - (BOOL)mirrorExposure:(id<MTLTexture>)source address:(uintptr_t)address;
 // Serial producer only. Reuse or evict only after the final GPU reader.
 - (id<MTLTexture>)takeCompletedTexture:(MTLTextureDescriptor *)descriptor;
