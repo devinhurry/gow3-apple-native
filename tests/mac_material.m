@@ -39,6 +39,8 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *out,ui
     return 3;
 }
 uint64_t runtime_memory_metal_generation(void) { return generation; }
+static bool queuedPixels;
+static bool canForwardPixels(void) { return queuedPixels; }
 int runtime_memory_metal_matches_pixels32(uintptr_t address,size_t span,const uint32_t *map,
                                           unsigned w,unsigned h,const uint8_t *pixels,size_t pitch) {
     if (!guestMapped || address!=GuestAddress || span>GuestBytes) return 0;
@@ -295,7 +297,7 @@ static int checkTransferView(id<MTLDevice> device) {
     uint8_t *src=buffer.contents;
     for (unsigned i=0;i<size;i++) src[i]=(uint8_t)(i*37+(i>>9)+i/127);
     CHECK(g3_tile_copy(14,W,H,P,32,src,guestA,size,1));
-    G3TransferSample sample={GuestAddress,generation,W,H,P,offsets};
+    G3TransferSample sample={GuestAddress,generation,W,H,P,offsets,nil,NULL};
     [screen completeTransfer:sample buffer:buffer];
     id<MTLTexture> first=[screen material:t];
     CHECK(first && first.buffer==buffer && ![screen canReuseBuffer] && [screen material:t]==first);
@@ -321,6 +323,26 @@ static int checkTransferView(id<MTLDevice> device) {
     generation+=2;
     id<MTLTexture> third=[screen material:t];
     CHECK(third && !third.buffer && [screen canReuseBuffer]);
+    // A queued producer owns the sample until publication begins. A later
+    // VA change, an in-progress write or a stale sample cannot bypass the
+    // usual full comparison.
+    [screen.replay wrote:GuestAddress bytes:size];
+    sample.queued=buffer;
+    sample.canForward=canForwardPixels;
+    queuedPixels=true;
+    [screen completeTransfer:sample buffer:nil];
+    id<MTLTexture> remapped=[screen material:t];
+    CHECK(remapped && !remapped.buffer);
+    [screen.replay wrote:GuestAddress bytes:size];
+    sample.generation=generation;
+    [screen completeTransfer:sample buffer:nil];
+    CHECK([screen material:t].buffer==buffer);
+    [screen.replay wrote:GuestAddress bytes:size];
+    queuedPixels=false;
+    [screen completeTransfer:sample buffer:nil];
+    id<MTLTexture> changed=[screen material:t];
+    CHECK(changed && !changed.buffer);
+
     CHECK([screen.replay submit:YES error:&error]);
     return 0;
 }

@@ -198,8 +198,11 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     // reduced allocation must remain reclaimable during promotion.
     NSUInteger requiredWidth=!reduced && g3ReducibleBC(t) ? w : 0;
     const BOOL tiledColor=tiled2D && tile==14;
+    // Avoid attempting to renew a stale image from pre-transfer backing.
+    // The pending buffer is itself the next ordered Metal producer.
+    const BOOL queued=_transferSample.queued && _transferSample.address==address;
     id<MTLTexture> image=[_replay sampled:key requiredWidth:requiredWidth wasTracked:&hadObject
-                               matchTiled:tiledColor ? runtime_memory_metal_matches : NULL];
+                               matchTiled:tiledColor && !queued ? runtime_memory_metal_matches : NULL];
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL phaseMeasure=g3PhaseActive();
     if (phaseMeasure) g3PhaseMaterialMiss(t,runtime_memory_metal_generation(),hadObject,image!=nil);

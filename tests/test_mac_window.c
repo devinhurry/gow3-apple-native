@@ -20,7 +20,9 @@ static const uintptr_t edge=UINT64_C(0x4000200000);
 static uint64_t total(void) { return POOL_SIZE+FLEX_SPAN; }
 
 static int backing(void) {
-    char name[]="/tmp/g3-window-XXXXXX";
+    char name[PATH_MAX];
+    const char *tmp=getenv("TMPDIR");
+    assert(tmp && snprintf(name,sizeof(name),"%s/g3-window-XXXXXX",tmp)<(int)sizeof(name));
     int fd=mkstemp(name);
     assert(fd>=0);
     assert(!unlink(name));
@@ -139,6 +141,63 @@ static void lifetime(void) {
     assert(resolve(base+32,128,11*PAGE+32)==third);
 }
 
+static bool wait_for_pixels(void *context,uint64_t sequence) {
+    assert(sequence==17 || sequence==18);
+    // A timeline action can itself need the VM writer.
+    write_lock();
+    unsigned *waits=context;
+    ++*waits;
+    write_unlock();
+    return sequence==17;
+}
+
+static bool check_pixels(uintptr_t address,size_t length) {
+    read_lock();
+    bool ok=pixel_access_locked(address,length);
+    read_unlock();
+    return ok;
+}
+
+static void pixel_dependencies(void) {
+    unsigned waits=0;
+    G3PixelFence f={.owner=&waits,.wait=wait_for_pixels};
+    g3PixelScope(&f);
+    uint64_t gen=runtime_memory_metal_generation();
+    assert(!g3PixelDestination(base,32,gen+2));
+    assert(!g3PixelDestination(base+2*PAGE,32,gen));  // read-only
+    assert(!g3PixelDestination(base+2*PAGE-16,32,gen));
+    assert(!g3PixelDestination(base+1,32,gen));
+    assert(g3PixelDestination(base+8,16,gen)==&f);
+    assert(f.physical==2*PAGE+8 && f.length==16);
+    f.sequence=17;
+    assert(g3PixelForward() && !g3PixelDestination(base,8,gen));
+    assert(check_pixels(alias,8) && check_pixels(alias+24,8));
+    assert(check_pixels(0,8) && check_pixels(base+4*PAGE,2*PAGE));
+    assert(!waits);
+    atomic_store(&f.phase,G3PixelsWriting);
+    assert(!g3PixelForward() && check_pixels(alias+23,2));
+    assert(waits==1 && !f.sequence && g3PixelFinish());
+    // The processor moves between dispatch workers. A late alias in a
+    // later fragment must also wait, even across a hole.
+    f.sequence=17;
+    assert(g3PixelScope(NULL)==&f);
+    assert(check_pixels(alias,32) && waits==1);
+    g3PixelScope(&f);
+    assert(check_pixels(base+4*PAGE,alias+9-(base+4*PAGE)) && waits==2);
+    f.sequence=17;
+    assert(g3PixelWindow(2*PAGE+24,8) && waits==2);
+    assert(g3PixelWindow(2*PAGE,9) && waits==3);
+    f.sequence=17;
+    atomic_store(&f.phase,G3PixelsDone);
+    assert(check_pixels(alias,32) && waits==3 && !f.sequence);
+    // A failed producer must not clear the dependency or expose stale data.
+    atomic_store(&f.phase,G3PixelsQueued);
+    f.sequence=18;
+    assert(!check_pixels(alias+8,8) && waits==4 && f.sequence==18);
+    assert(!g3PixelWindow(2*PAGE+8,8) && waits==5 && f.sequence==18);
+    g3PixelScope(NULL);
+}
+
 static void real_mapping(void) {
     /* Mac Play must work without the mobile temporary directory. */
     assert(!unsetenv("TMPDIR"));
@@ -151,6 +210,30 @@ static void real_mapping(void) {
     assert(resolve((uintptr_t)p+32,128,(uint64_t)physical+32)==pool_fd);
     assert(resolve((uintptr_t)a+32,128,(uint64_t)physical+32)==pool_fd);
     uintptr_t src=(uintptr_t)p, cb0=src+2*PAGE, cb1=src+3*PAGE;
+    // Publish into a second mapping, padding both rows. Compare with
+    // the same coherent writes through the guest VA, including the holes.
+    G3PixelFence f={0};
+    g3PixelScope(&f);
+    assert(g3PixelDestination(src,64,runtime_memory_metal_generation())==&f);
+    assert(f.physical==(uint64_t)physical && f.length==64);
+    const uint32_t offsets[]={24,28,0,4,48,52,32,36};
+    const uint32_t rowData[]={1,2,3,4,0xffff,0xffff,5,6,7,8,0xffff,0xffff};
+    uint8_t expected[64];
+    memset(expected,0xcc,sizeof(expected));
+    for (unsigned i=0;i<8;i++) {
+        uint32_t word=i+1;
+        memcpy(expected+offsets[i],&word,sizeof(word));
+    }
+    memset(p,0xcc,sizeof(expected));
+    uint64_t base=0;
+    assert(runtime_memory_write_pixels32(src,offsets,4,2,(const uint8_t *)rowData,24,&base));
+    assert(base==f.physical);
+    assert(!memcmp(expected,p,sizeof(expected)));
+    memset(p,0xcc,sizeof(expected));
+    g3StorePixelPairs(a,offsets,4,2,(const uint8_t *)rowData,24);
+    assert(!memcmp(expected,p,sizeof(expected)));
+    assert(runtime_memory_metal_matches_pixels32(src,64,offsets,4,2,(const uint8_t *)rowData,24));
+    g3PixelScope(NULL);
     G3DualPixel clear;
     const uint32_t solid=0x98765432;
     memset_pattern4(p,&solid,2*PAGE);
@@ -440,7 +523,8 @@ int main(int argc,char **argv) {
         return 0;
     }
     fixture();
-    if (!strcmp(argv[1],"basic")) basic();
+    if (!strcmp(argv[1],"pixels")) pixel_dependencies();
+    else if (!strcmp(argv[1],"basic")) basic();
     else if (!strcmp(argv[1],"generation")) generation();
     else if (!strcmp(argv[1],"lifetime")) lifetime();
     else if (!strcmp(argv[1],"concurrency")) concurrency();

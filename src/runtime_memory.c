@@ -14,6 +14,7 @@
 #endif
 #ifdef GOW3_IOS
 #include "packaging/ios/Bootstrap.h"
+#include "packaging/ios/TransferFence.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -1057,6 +1058,90 @@ static int write_backing_locked(uintptr_t address, const void *data, uint64_t si
     }
     return 1;
 }
+#if defined(GOW3_IOS) && defined(__APPLE__)
+// Dispatch can move the serial command processor between threads. Install
+// the scope only while walking the submitted packets. Other threads (in
+// particular timeline actions preceding this one) must never self-wait.
+static _Thread_local G3PixelFence *pixel_fence;
+G3PixelFence *g3PixelScope(G3PixelFence *fence) {
+    G3PixelFence *previous=pixel_fence;
+    pixel_fence=fence;
+    return previous;
+}
+
+bool g3PixelFinish(void) {
+    G3PixelFence *f=pixel_fence;
+    if (!f || !f->sequence) return true;
+    if (atomic_load_explicit(&f->phase,memory_order_acquire)!=G3PixelsDone &&
+        !f->wait(f->owner,f->sequence)) return false;
+    f->sequence=0;
+    return true;
+}
+
+bool g3PixelForward(void) {
+    G3PixelFence *f=pixel_fence;
+    return f && f->sequence && atomic_load_explicit(&f->phase,memory_order_acquire)==G3PixelsQueued;
+}
+
+// Keep the VM read lock between the alias test and the actual access.
+// Walk every mapped fragment. Holes and unbound program probes have no
+// physical bytes, so they must not force a wait for unrelated pixels.
+static bool pixel_access_locked(uintptr_t address,size_t size) {
+    G3PixelFence *f=pixel_fence;
+    if (!f || !f->sequence || !size || size>UINTPTR_MAX-address) return true;
+    if (atomic_load_explicit(&f->phase,memory_order_acquire)==G3PixelsDone) {
+        f->sequence=0;
+        return true;
+    }
+    uintptr_t end=address+size;
+    for (size_t i=vma_index(address);i<vma_count && vmas[i].start<end;i++) {
+        if (vmas[i].kind==KIND_RESERVED) continue;
+        uintptr_t at=address>vmas[i].start ? address : vmas[i].start;
+        uint64_t count=(vmas[i].end<end ? vmas[i].end : end)-at;
+        uint64_t lo=vmas[i].phys+(at-vmas[i].start);
+        if (lo>=f->physical+f->length || lo+count<=f->physical) continue;
+        if (exclusive_depth) return false;
+        read_unlock();
+        bool ok=g3PixelFinish();
+        read_lock();
+        return ok;
+    }
+    return true;
+}
+
+// Zero-copy windows already have a stable physical address. This check
+// must use that translation, not a second lookup of a mutable VA.
+bool g3PixelWindow(uint64_t physical,size_t size) {
+    G3PixelFence *f=pixel_fence;
+    return !f || !f->sequence || physical>=f->physical+f->length ||
+        (physical<=f->physical && size<=f->physical-physical) || g3PixelFinish();
+}
+
+G3PixelFence *g3PixelDestination(uintptr_t address,size_t size,uint64_t generation) {
+    G3PixelFence *f=pixel_fence;
+    if (!f || f->sequence || !address || !size || size>UINTPTR_MAX-address ||
+        (address&7) || (generation&1)) return NULL;
+#if G3_PLAY_ASPECT
+    if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) return NULL;
+#endif
+    read_lock();
+    size_t i=vma_index(address);
+    int rw=PROT_READ|PROT_WRITE;
+    bool ok=__atomic_load_n(&table_generation,__ATOMIC_RELAXED)==generation &&
+        i<vma_count && vmas[i].start<=address && vmas[i].end>=address+size &&
+        vmas[i].kind!=KIND_RESERVED && (host_prot(vmas[i].prot)&rw)==rw;
+    if (ok) {
+        f->physical=vmas[i].phys+(address-vmas[i].start);
+        f->length=size;
+    }
+    read_unlock();
+    return ok && !(f->physical&7) ? f : NULL;
+}
+#else
+#define pixel_access_locked(a,n) true
+#define g3PixelFinish() true
+#endif
+
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
     return runtime_memory_write_backing_tracked(address,data,size,NULL);
 }
@@ -1064,6 +1149,7 @@ int runtime_memory_write_backing_tracked(uintptr_t address, const void *data, ui
     if (physical) *physical=UINT64_MAX;
     if (!size) return 1;
     read_lock();
+    if (!pixel_access_locked(address,size)) { read_unlock(); return 0; }
     int ok=write_backing_locked(address,data,size,physical);
     read_unlock();
 #if G3_PLAY_ASPECT
@@ -1077,6 +1163,7 @@ int runtime_memory_write_backing_if_generation(uintptr_t address, const void *da
     if (physical) *physical=UINT64_MAX;
     if (expected&1) return 0;
     read_lock();
+    if (!pixel_access_locked(address,size)) { read_unlock(); return 0; }
     int ok=__atomic_load_n(&table_generation,__ATOMIC_RELAXED)==expected &&
            write_backing_locked(address,data,size,physical);
     read_unlock();
@@ -1094,6 +1181,7 @@ int runtime_memory_write_backing_if_generation(uintptr_t address, const void *da
  * failure prefix, and tracing retains its individual range notifications. */
 int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,unsigned width,unsigned height,
                                   const uint8_t *pixels,size_t pitch,uint64_t *physical) {
+    if (!g3PixelFinish()) return 0;
     const size_t count=(size_t)width*height;
     if (!base || (base&3) || !map || !pixels || !physical || !count ||
         count>2u*1024*1024 || pitch<(size_t)width*4 ||
@@ -1128,15 +1216,7 @@ int runtime_memory_write_pixels32(uintptr_t base,const uint32_t *map,unsigned wi
     // Prove pairing across the entire map before removing the per-store
     // branch. Never publish padding from a buffer-backed Metal texture.
     if (paired) {
-        for (unsigned y=0;y<height;y++) {
-            const uint8_t *row=pixels+y*pitch;
-            const uint32_t *offset=map+(size_t)y*width;
-            for (unsigned x=0;x<width;x+=2) {
-                uint64_t value;
-                memcpy(&value,row+4*x,8);
-                __atomic_store_n((uint64_t *)(base+offset[x]),value,__ATOMIC_RELEASE);
-            }
-        }
+        g3StorePixelPairs((uint8_t *)base,map,width,height,pixels,pitch);
     } else {
         // Preserve the original pairing even across packed row boundaries.
         for (size_t i=0;i<count;) {
@@ -1162,6 +1242,7 @@ int runtime_memory_write_backing_runs(uintptr_t base,const uint32_t *runs,size_t
                                       uint64_t *physical) {
     if (!completed || !physical) return 0;
     *completed=0;
+    if (!g3PixelFinish()) return 0;
     if (!count) return 1;
     if (!base || !runs || !packed || count>256 || packedBytes>UINTPTR_MAX-(uintptr_t)packed) return 0;
     size_t i=0,used=0;
@@ -1231,6 +1312,7 @@ void runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
     if (!size) return;
     if (size>UINTPTR_MAX-address) { memset(data,0,size); return; }
     read_lock();
+    if (!pixel_access_locked(address,size)) { read_unlock(); memset(data,0,size); return; }
     read_backing_locked(address,data,size);
     read_unlock();
 }
@@ -1261,6 +1343,7 @@ bool g3AirWideFragment(uintptr_t addr,void *out) {
 
 int runtime_memory_dma(uintptr_t dst, uintptr_t src, uint32_t size,void *opaque,
                        void (*apply)(void *,uint8_t *,const uint8_t *)) {
+    if (!g3PixelFinish()) return 0;
     if (!size || !apply) return 0;
     uint8_t local[256];
     uint8_t *snapshot=src && size>sizeof(local) ? malloc(size) : local;
@@ -1431,6 +1514,7 @@ static inline int metal_snapshot_locked(uintptr_t address,void *out,uint64_t siz
 int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
     if (!address || !out || !size || size>UINTPTR_MAX-address) return 0;
     read_lock();
+    if (!pixel_access_locked(address,size)) { read_unlock(); return 0; }
     int valid=metal_snapshot_locked(address,out,size,metal_read_generation());
     read_unlock();
     return valid;
@@ -1442,6 +1526,7 @@ int runtime_memory_metal_snapshot(uintptr_t address,void *out,uint64_t size) {
 bool g3ReadMappedBand(uintptr_t address,uint64_t physical,void *out,size_t bytes) {
     if (!address || !out || !bytes || bytes>UINTPTR_MAX-address || bytes>UINT64_MAX-physical) return false;
     read_lock();
+    if (!pixel_access_locked(address,bytes)) { read_unlock(); return 0; }
     bool ok=true;
     size_t i=vma_index(address);
     for (uintptr_t at=address;at<address+bytes;i++) {
@@ -1482,6 +1567,7 @@ static bool dual_pixel_locked(uintptr_t address,size_t bytes,G3DualPixel *result
 bool g3ReadDualPixel(uintptr_t address,size_t bytes,G3DualPixel *result) {
     if (!address || !result || !bytes || bytes%8 || bytes>64u*1024*1024 || bytes>UINTPTR_MAX-address) return false;
     read_lock();
+    if (!pixel_access_locked(address,bytes)) { read_unlock(); return 0; }
     bool ok=dual_pixel_locked(address,bytes,result);
     read_unlock();
     return ok;
@@ -1492,6 +1578,9 @@ bool g3ReadDualPixel(uintptr_t address,size_t bytes,G3DualPixel *result) {
 unsigned runtime_memory_metal_stage(const G3StageRead *reads,unsigned count) {
     if (!reads || !count || count>G3StageReadLimit) return 0;
     read_lock();
+    if (pixel_fence && pixel_fence->sequence)
+        for (unsigned i=0;i<count;i++)
+            if (!pixel_access_locked(reads[i].address,reads[i].bytes)) { read_unlock(); return 0; }
     uint64_t generation=metal_read_generation();
     unsigned i=0;
     for (;i<count;++i) {
@@ -1530,6 +1619,7 @@ int runtime_memory_uniform32(uintptr_t address,size_t bytes,uint32_t *pixel,uint
     if (atomic_load_explicit(&g3TraceActive,memory_order_relaxed)) return 0;
 #endif
     read_lock();
+    if (!pixel_access_locked(address,bytes)) { read_unlock(); return 0; }
     size_t i=vma_index(address);
     const int access=PROT_READ | (physical ? PROT_WRITE : 0);
     const uint8_t *p=(const uint8_t *)address;
@@ -1552,6 +1642,7 @@ int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t
     if (!address || !expected || !size || size>UINTPTR_MAX-address ||
         size>UINTPTR_MAX-(uintptr_t)expected) return 0;
     read_lock();
+    if (!pixel_access_locked(address,size)) { read_unlock(); return 0; }
     int match=metal_readable_locked(address,size,metal_read_generation()) &&
         metal_bytes_equal((const uint8_t *)address,expected,(size_t)size);
     read_unlock();
@@ -1568,6 +1659,7 @@ int runtime_memory_metal_matches_pixels32(uintptr_t address,size_t span,const ui
         span<8 || span>UINT32_MAX || span>UINTPTR_MAX-address || (size_t)width*height>span/4 ||
         pitch<(size_t)width*4 || pitch>(UINTPTR_MAX-(uintptr_t)pixels)/height) return 0;
     read_lock();
+    if (!pixel_access_locked(address,span)) { read_unlock(); return 0; }
     int match=metal_readable_locked(address,span,metal_read_generation());
     for (unsigned y=0;match && y<height;y++) {
         const uint8_t *row=pixels+y*pitch;
@@ -1712,6 +1804,7 @@ bool g3PlayDualLease(uintptr_t cb0,uintptr_t cb1,uintptr_t src,size_t sourceByte
     uint64_t physical[3];
     bool ok=false;
     read_lock();
+    if (!pixel_access_locked(src,sourceBytes)) { read_unlock(); return 0; }
     const uint64_t gen=__atomic_load_n(&table_generation,__ATOMIC_RELAXED);
     if (!gen || (gen&1)) goto done;
     for (unsigned k=0;k<3;++k) {

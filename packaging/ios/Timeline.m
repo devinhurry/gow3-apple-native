@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Completion protocol adapted from nxnative (seedds, MIT, third_party/nxnative/LICENSE).
 #import "Timeline.h"
+#if G3_PLAY_ASPECT && defined(GOW3_IOS_PLAY)
+#include "TransferFence.h"
+#endif
 #import "MobileLifecycle.h"
 #import "MobileLog.h"
 #include <pthread.h>
@@ -213,11 +216,19 @@ typedef struct {
             __attribute__((objc_precise_lifetime)) NSArray<G3PostAction> *actions=head->actions;
             pthread_mutex_unlock(&_lock);
             BOOL ok=YES;
+#if G3_PLAY_ASPECT && defined(GOW3_IOS_PLAY)
+            // A wait may run earlier timeline actions on the serial PM4
+            // thread. Those actions cannot depend on a later submission.
+            G3PixelFence *scope=g3PixelScope(NULL);
+#endif
             @autoreleasepool {
                 for (G3PostAction action in actions) {
                     if (self.failed || !action()) { ok=NO; break; }
                 }
             }
+#if G3_PLAY_ASPECT && defined(GOW3_IOS_PLAY)
+            g3PixelScope(scope);
+#endif
             pthread_mutex_lock(&_lock);
             head->actions=nil;
             if (!ok && !_error) {

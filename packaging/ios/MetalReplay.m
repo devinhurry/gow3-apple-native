@@ -12,6 +12,7 @@
 #import "MobileLog.h"
 #include "MobileEnv.h"
 #import "Timeline.h"
+#include "TransferFence.h"
 #import "MeshQueries.h"
 #include "Visibility.h"
 #include "third_party/nxnative/dm/gfx/nvn/nvn_hmap.h"
@@ -1339,6 +1340,7 @@ static inline BOOL g3CanQueueAhead(unsigned minimum,uint64_t draws) {
     return YES;
 }
 
+- (uint64_t)activeFence { return _active.fence; }
 - (uint64_t)uploadEpoch { return _active ? _arena.epoch : 0; }
 - (G3Range)allocate:(NSUInteger)bytes {
     G3_PHASE_SCOPE(arenaTiming,GTArenaAlloc);
@@ -1989,6 +1991,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     uint64_t physical,capacity;
     int fd=runtime_memory_metal_window(address,bytes,&physical,&capacity);
     if (fd<0) return (G3Range){0};
+#if G3_PLAY_ASPECT && defined(GOW3_IOS_PLAY)
+    if (!g3PixelWindow(physical,bytes)) return (G3Range){0};
+#endif
     uint64_t base=physical&~(uint64_t)(WindowBytes-1);
     NSUInteger offset=physical-base;
     // Translate every guest VA first, even when the last draw used it.

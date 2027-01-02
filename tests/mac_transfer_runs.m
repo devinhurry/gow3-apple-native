@@ -2,6 +2,7 @@
 // Exercise the actual Screen.m batching loop with controlled memory/replay hooks.
 #import <Foundation/Foundation.h>
 #include "TileLayout.h"
+#include "TransferFence.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,8 +145,15 @@ static BOOL transferMaps(void) {
     G3TransferMap cache={0};
     NSData *first=g3TransferOffsets(&cache,14,1664,720,1664,32,0,0,1564,720);
     CHECK(first && first==g3TransferOffsets(&cache,14,1664,720,1664,32,0,0,1564,720));
+    unsigned stride,span;
+    CHECK(g3_tile_layout(14,1664,720,1664,32,&stride,&span));
+    CHECK(!g3PairedTransfer(&cache,first,span/2));
+    CHECK(g3PairedTransfer(&cache,first,span) && cache.pairedSpan==span);
+    CHECK(g3PairedTransfer(&cache,first,span));
     NSData *clipped=g3TransferOffsets(&cache,14,1664,720,1664,32,1,0,1564,720);
     CHECK(clipped && clipped!=first && ![first isEqualToData:clipped]);
+    CHECK(!cache.pairedSpan && !g3PairedTransfer(&cache,first,span));
+    CHECK(!g3PairedTransfer(&cache,clipped,span));
     CHECK(!g3TransferOffsets(&cache,14,1664,720,1664,32,101,0,1564,720));
     CHECK(!cache.offsets);
     NSData *source=g3TransferOffsets(&cache,10,1664,720,1664,32,0,0,1564,720);

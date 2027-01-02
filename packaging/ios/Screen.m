@@ -81,6 +81,7 @@ G3PlayQuality g3ActiveQuality;
 #include "TileLayout.h"
 #include "TransferPlane.h"
 #include "TransferSample.h"
+#include "TransferFence.h"
 #include <stdatomic.h>
 #if TARGET_OS_OSX
 #include <sys/event.h>
@@ -308,6 +309,7 @@ enum { G3TransferCacheLimit=5u*1024*1024 };
 typedef struct {
     unsigned key[9];
     NSData *__strong offsets;
+    unsigned pairedSpan;
 } G3TransferMap;
 
 static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,unsigned h,
@@ -316,6 +318,7 @@ static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,u
     const unsigned key[]={mode,w,h,pitch,bits,x,y,width,height};
     if (cache->offsets && !memcmp(cache->key,key,sizeof(key))) return cache->offsets;
     cache->offsets=nil;
+    cache->pairedSpan=0;
     // Descriptor dimensions and range have already been validated by transfer:.
     const size_t size=(size_t)width*height*sizeof(unsigned);
     NSMutableData *data=[[NSMutableData alloc] initWithLength:size];
@@ -325,6 +328,18 @@ static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,u
         cache->offsets=data;
     }
     return data;
+}
+
+// Validate each cached map once. Prove every atomic store is aligned,
+// consecutive and in the captured physical window. No pitch padding.
+static inline BOOL g3PairedTransfer(G3TransferMap *cache,NSData *offsets,unsigned span) {
+    if (span<8 || !offsets.length || (offsets.length&7) || cache->offsets!=offsets) return NO;
+    if (cache->pairedSpan==span) return YES;
+    const uint32_t *map=offsets.bytes;
+    for (NSUInteger i=0;i<offsets.length/4;i+=2)
+        if ((map[i]&7) || map[i]>span-8 || map[i+1]!=map[i]+4) return NO;
+    cache->pairedSpan=span;
+    return YES;
 }
 
 @implementation G3Screen {
@@ -371,7 +386,7 @@ static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,u
     G3Uniforms _uniform;
     unsigned _profileJobs;
     uint64_t _transferPixels, _transferSetupNS, _transferWriteNS;
-    unsigned _pinnedTransfers;
+    unsigned _pinnedTransfers, _deferredTransfers;
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)
     BOOL _testUniformSnapshots;
     unsigned _testReadbackOutputs, _testReadbackCount[3];
@@ -1650,10 +1665,63 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     return [*storage newTextureWithDescriptor:desc offset:0 bytesPerRow:row];
 }
 
+#if G3_PLAY_ASPECT
+// A single serial PM4 queue owns the pending range across job boundaries.
+// Never dereference a pointer left behind by a failed or torn-down replay.
+static __weak G3MetalReplay *g3PixelWriter;
+static bool g3WaitPixels(void *owner,uint64_t fence) {
+    G3MetalReplay *writer=g3PixelWriter;
+    return writer && (__bridge void *)writer==owner &&
+        [writer waitResult:fence reason:G3DispatchReadback error:NULL];
+}
+
+- (int)queuePixels:(uintptr_t)address width:(unsigned)width height:(unsigned)height
+              pitch:(unsigned)pitch offsets:(NSData *)offsets error:(NSError **)error {
+    unsigned stride,span;
+    uint64_t generation=runtime_memory_metal_generation(),sequence=_replay.activeFence;
+    id<MTLBuffer> storage=_transferBuffers[1];
+    if (!sequence || !width || (width&1) || width>pitch || !height ||
+        offsets.length!=(size_t)width*height*4 || storage.length<(size_t)pitch*height*4 ||
+        !storage.contents || !g3_tile_layout(14,width,height,pitch,32,&stride,&span) ||
+        !g3PairedTransfer(&_transferMaps[1],offsets,span)) return 0;
+    G3PixelFence *f=g3PixelDestination(address,span,generation);
+    if (!f) return 0;
+    // The flight owns an independent mapping of the original physical
+    // allocation, even if the guest subsequently remaps its VA.
+    G3Range backing=[_replay guestRange:address bytes:span];
+    if (!backing.contents || generation!=runtime_memory_metal_generation()) return 0;
+    [_replay wrotePixels32:offsets.bytes count:(size_t)width*height physicalBase:f->physical];
+    [self retireTransferredColor:address];
+    [_replay onCompletion:^BOOL{
+        atomic_store_explicit(&f->phase,G3PixelsWriting,memory_order_release);
+        g3StorePixelPairs(backing.contents,offsets.bytes,width,height,storage.contents,(size_t)pitch*4);
+        atomic_store_explicit(&f->phase,G3PixelsDone,memory_order_release);
+        return YES;
+    }];
+    atomic_store_explicit(&f->phase,G3PixelsQueued,memory_order_release);
+    if (![_replay submit:NO reason:G3DispatchReadback error:error]) return -1;
+    g3PixelWriter=_replay;
+    f->wait=g3WaitPixels;
+    f->owner=(__bridge void *)_replay;
+    f->sequence=sequence;
+    _transferSample=(G3TransferSample){address,generation,width,height,pitch,offsets,storage,g3PixelForward};
+    _transferBuffers[1]=nil;
+    if (_traceFetch) {
+        ++_pinnedTransfers;
+        ++_deferredTransfers;
+        _transferPixels+=(size_t)width*height;
+    }
+    return 1;
+}
+#endif
+
 // The CS reads exactly the requested subrectangle and writes one integer
 // texel per invocation. Keep the original coordinates, dimensions and CS.
 // Transfer only that rectangle, preserving guest writes to all other bytes.
 - (BOOL)transfer:(const G3Draw *)draw error:(NSError **)error {
+#if G3_PLAY_ASPECT
+    if (!g3PixelFinish()) return NO;
+#endif
     _transferSample=(G3TransferSample){0};
     uint64_t start=_traceFetch ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
     const uint32_t *src=draw->flat+4, *dst=draw->flat+16;
@@ -1716,6 +1784,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
 #if defined(G3_HOST_EOP_PROBE)
     if (g3FixedActive()) plane=NO;
 #endif
+    __attribute__((unused)) BOOL fromScanout=NO;
     unsigned planeBytes=0;
     MTLRegion region=MTLRegionMake2D(params[0],params[1],width,height);
     for (unsigned i=0;!unbound && i<2;i++) {
@@ -1742,6 +1811,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         unsigned mode=(t[3]>>20)&31, x=params[offset], y=params[offset+1];
         unsigned slot=gow3_ios_slot(address);
         BOOL displaySource=!i && mode==10 && slot<16;
+        if (!i) fromScanout=displaySource;
         unsigned bytes;
         texel=bytesPerPixel;
         row=width*texel;
@@ -1798,7 +1868,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         tDesc.usage=i ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead;
         // For large tiled outputs, let the original CS write a linear
         // shared view. Preserve the descriptor width, including padding.
-        // The serial worker waits for completion before consuming the view.
+        // A queued view moves out of this slot before another transfer.
         const size_t packed=(size_t)row*height;
         BOOL tiledOutput=i && mode==14 && format==MTLPixelFormatRGBA8Uint && !x && !y &&
             !(width&1) && packed>=1024*1024 && (size_t)w*h*4<=G3TransferCacheLimit;
@@ -1884,6 +1954,19 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     [_replay encoded:objects];
     if (unbound || !row || !height) return YES;
     if (_traceFetch) _transferSetupNS+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+#if G3_PLAY_ASPECT
+    if (!_strictWaits && !_renderReadbackProbe && !_forceWriterDrain && prepareDestination && resultPitch && texel==4 &&
+        fromScanout && ((src[1]>>20)&1023)==0x10a && ((dst[1]>>20)&1023)==0x10a &&
+        ((dst[3]>>20)&31)==14 && (dst[3]>>28)==9 &&
+        !params[0] && !params[1] && gow3_ios_slot(draw->address)==16 &&
+        height==g3_padded_extent(((dst[2]>>14)&16383)+1,dst[3]) &&
+        resultPitch==4u*g3_padded_extent(((dst[4]>>13)&16383)+1,dst[3]) &&
+        prepareDestination()) {
+        int status=[self queuePixels:draw->address width:width height:height pitch:resultPitch/4
+                            offsets:offsets error:error];
+        if (status) return status>0;
+    }
+#endif
     if (prepareDestination) {
         if (![_replay submitTransferPreparing:prepareDestination error:error]) return NO;
     } else if (![self drainFor:G3DispatchReadback error:error]) return NO;
@@ -1916,7 +1999,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
             !params[0] && !params[1] && height==g3_padded_extent(((dst[2]>>14)&16383)+1,dst[3]) &&
             resultPitch==4u*g3_padded_extent(((dst[4]>>13)&16383)+1,dst[3])) {
             _transferSample=(G3TransferSample){draw->address,writeEpoch,
-                                             width,height,(unsigned)(resultPitch/4),offsets};
+                                             width,height,(unsigned)(resultPitch/4),offsets,nil,NULL};
         }
         if (_traceFetch) ++_pinnedTransfers;
     } else {
@@ -3516,10 +3599,10 @@ static int finishGeometry(void *context,int wait) {
                 screen->_tightScissors=0;
                 screen->_depthPasses=screen->_depthHits=screen->_depthBytesAvoided=0;
                 if (screen->_transferPixels) {
-                    g3RenderLog("Metal 4 transfer stages at %u jobs: %.0f pixels, %.3f ms setup, %.3f ms readback, %.2f pinned per job, native=%u unchanged=%u",
+                    g3RenderLog("Metal 4 transfer stages at %u jobs: %.0f pixels, %.3f ms setup, %.3f ms readback, %.2f pinned per job, native=%u unchanged=%u deferred=%u",
                         screen->_profileJobs,screen->_transferPixels/60.,screen->_transferSetupNS/6e7,
-                        screen->_transferWriteNS/6e7,screen->_pinnedTransfers/60.,screen->_planeTransfers,screen->_planeMatches);
-                    screen->_planeTransfers=screen->_planeMatches=0;
+                        screen->_transferWriteNS/6e7,screen->_pinnedTransfers/60.,screen->_planeTransfers,screen->_planeMatches,screen->_deferredTransfers);
+                    screen->_planeTransfers=screen->_planeMatches=screen->_deferredTransfers=0;
                     screen->_transferPixels=screen->_transferSetupNS=screen->_transferWriteNS=screen->_pinnedTransfers=0;
                 }
 #if TARGET_OS_OSX

@@ -57,6 +57,8 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 - (BOOL)begin:(NSError **)error;
 - (void)encoded:(NSArray *)objects;
 - (void)onCompletion:(G3PostAction)action;
+@property(nonatomic,readonly) uint64_t activeFence;
+- (BOOL)waitResult:(uint64_t)fence reason:(G3Reason)reason error:(NSError **)error;
 - (BOOL)afterGPU:(G3PostAction)action defer:(BOOL)defer reason:(G3Reason)reason error:(NSError **)error;
 - (BOOL)afterGPU:(G3LabelAction)action defer:(BOOL)defer reason:(G3Reason)reason
     write:(uintptr_t)address bytes:(NSUInteger)bytes error:(NSError **)error;

@@ -3,6 +3,9 @@
  * Read the physical backing, including for guest pages with GPU protection.
  * Never acknowledge a draw, wait or fence that hasn't actually completed. */
 #include "EopReceipt.h"
+#if G3_PLAY_ASPECT
+#include "TransferFence.h"
+#endif
 #if defined(G3_HOST_EOP_PROBE)
 #include "FixedReplay.h"
 #endif
@@ -1352,6 +1355,10 @@ static void process(void *opaque) {
 #if defined(G3_HOST_EOP_PROBE)
         g3FixedBegin(currentIngress,(uint64_t)job->total*4);
 #endif
+#if G3_PLAY_ASPECT
+        static G3PixelFence pixels;
+        g3PixelScope(&pixels);
+#endif
         const char *err=g3_walk(&state,job->words,job->total,execute,stop);
 #if G3_TRACK_GUEST_EOP
         if (drainSuccessor) {
@@ -1370,6 +1377,10 @@ static void process(void *opaque) {
             err="Metal 4 submission completion";
             if (stop) *stop=(G3GnmStop){.site=G3_GNM_SUBMIT};
         }
+#if G3_PLAY_ASPECT
+        if (err) (void)g3PixelFinish();
+        g3PixelScope(NULL);
+#endif
         if (err && ps4ComputePair && g3PS4ComputeEncoderOpen)
             (void)gow3_ios_flush(G3_END_COMPUTE);
 #if TARGET_OS_IOS && defined(G3_IOS_FIRST_BATTLE)

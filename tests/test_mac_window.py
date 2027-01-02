@@ -1,4 +1,5 @@
 """Exercise the Mac Metal guest-address resolver without a game image."""
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -29,7 +30,8 @@ class MacMetalWindow(unittest.TestCase):
         cls.tmp.cleanup()
 
     def check_case(self, name):
-        result = subprocess.run([self.binary, name], text=True, capture_output=True, timeout=30)
+        result = subprocess.run([self.binary, name], text=True, capture_output=True, timeout=30,
+                                env=dict(os.environ, TMPDIR=self.tmp.name))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"PASS: Mac Metal window {name}", result.stdout)
 
@@ -59,6 +61,9 @@ class MacMetalWindow(unittest.TestCase):
                     self.assertIn(" T _runtime_memory_metal_" + name + "\n", nm)
                 for name in ("get", "put"):
                     self.assertIn(" t _metal_cache_" + name + "\n", nm)
+
+    def test_deferred_pixel_dependencies(self):
+        self.check_case("pixels")
 
     def test_ranges_aliases_and_crossings(self):
         self.check_case("basic")
