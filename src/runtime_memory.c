@@ -1558,6 +1558,35 @@ int runtime_memory_metal_matches(uintptr_t address,const void *expected,uint64_t
     return match;
 }
 
+/* The copy shader's linear output can also be sampled, but guest code can
+ * change the tiled image without changing the VM generation. Compare every
+ * visible texel under the same mapping lock as a fresh texture snapshot.
+ * Only accept the aligned two-pixel runs used by the fast writeback path. */
+int runtime_memory_metal_matches_pixels32(uintptr_t address,size_t span,const uint32_t *map,
+                                          unsigned width,unsigned height,const uint8_t *pixels,size_t pitch) {
+    if (!address || !map || !pixels || !width || !height || (width&1) ||
+        span<8 || span>UINT32_MAX || span>UINTPTR_MAX-address || (size_t)width*height>span/4 ||
+        pitch<(size_t)width*4 || pitch>(UINTPTR_MAX-(uintptr_t)pixels)/height) return 0;
+    read_lock();
+    int match=metal_readable_locked(address,span,metal_read_generation());
+    for (unsigned y=0;match && y<height;y++) {
+        const uint8_t *row=pixels+y*pitch;
+        const uint32_t *offset=map+(size_t)y*width;
+        uint64_t diff=0;
+        for (unsigned x=0;x<width;x+=2) {
+            uint32_t at=offset[x];
+            if (at>span-8 || offset[x+1]!=at+4u) { match=0; break; }
+            uint64_t a,b;
+            memcpy(&a,(const void *)(address+at),8);
+            memcpy(&b,row+4*x,8);
+            diff|=a^b;
+        }
+        if (diff) match=0;
+    }
+    read_unlock();
+    return match;
+}
+
 #endif
 
 uint64_t runtime_memory_metal_generation(void) {

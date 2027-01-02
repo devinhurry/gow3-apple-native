@@ -312,7 +312,7 @@ class Metrics(unittest.TestCase):
             "Metal 4 replay at 2700 (60 outputs): GPU 900.00 ms, worker wait 900.00 ms, 1.0 passes, 2.0 commits",
             "Metal 4 replay at 2760 (60 outputs): GPU 30.00 ms, worker wait 40.00 ms, 3.0 passes, 4.0 commits",
             "Metal 4 geometry 100.0 draws, 0.0 folded clears, waits slot=1.0 result=3.0, missing GPU samples=0. Breaks/commits per output",
-            "Metal 4 sampled textures at 2760: 9.0 hits, 1.0 uploads (2.00 MiB), 0.0 stale, 0.0 untracked, 0.0 evictions per output, 5.0 MiB cached",
+            "Metal 4 sampled textures at 2760: 9.0 hits, 0.0 uploads (0.00 MiB), 0.0 stale, 0.0 untracked, 0.0 evictions per output, 5.0 MiB cached, 1.0 misses, 1.0 transfer views",
             "GNM flip 2740 index=0 arg=0",
             "GNM worker CPU 10.00 ms/job over last 60 submissions",
             "GNM flip 2800 index=0 arg=0",
@@ -330,6 +330,7 @@ class Metrics(unittest.TestCase):
         self.assertEqual(result["replay"]["missing_gpu_feedback_samples"], 1)
         self.assertEqual(result["gnm_cpu_ms_per_job"], 20)
         self.assertEqual(result["sampled_texture_cache"]["hit_fraction"], 0.9)
+        self.assertEqual(result["sampled_texture_cache"]["transfer_views_per_output"], 1)
         self.assertEqual(result["rates"]["metal_output_per_second"], 20)
         self.assertEqual(result["rates"]["host_rendered_slot_flag_fps"], 10)
         self.assertEqual(result["pixel_check"]["different_outputs_per_second"], 6.667)

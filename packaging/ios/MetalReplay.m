@@ -361,6 +361,7 @@ enum { G3ExposureCopies=2 };
     ps4_texcache_policy _texturePolicy;
     uint64_t _useTime, _lastSweep;
     _Atomic uint64_t _textureBytes, _hits, _misses, _stale, _evicted, _untracked, _uploads;
+    _Atomic uint64_t _uploadCount, _transferViews;
     NSMutableData *_evictItems;
     NSMutableArray<NSData *> *_evictKeys;
     uint64_t _issued, _retired;
@@ -1688,11 +1689,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
 }
 - (BOOL)cacheSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address bytes:(NSUInteger)bytes
            generation:(uint64_t)expected {
-    return [self registerSampled:image key:key address:address bytes:bytes generation:expected upload:YES];
+    return [self registerSampled:image key:key address:address bytes:bytes generation:expected upload:!image.buffer];
 }
 - (BOOL)registerSampled:(id<MTLTexture>)image key:(NSData *)key address:(uintptr_t)address
                   bytes:(NSUInteger)bytes generation:(uint64_t)expected upload:(BOOL)upload {
-    if (_profile && upload) _uploads+=bytes;
+    if (_profile && upload) { _uploads+=bytes; ++_uploadCount; }
     if (!image || (expected&1) || ![self track:key kind:G3ImageRange address:address bytes:bytes expectedEpoch:expected]) {
         if (_profile) ++_untracked;
         return NO;
@@ -1704,7 +1705,9 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
     if (upload && _optimizeMaterials && _active && image.storageMode==MTLStorageModeShared &&
         image.usage==MTLTextureUsageShaderRead && image.allowGPUOptimizedContents)
         [_newMaterials addObject:image];
-    r->alloc_bytes=image.allocatedSize;
+    id<MTLBuffer> storage=image.buffer;
+    if (_profile && storage) ++_transferViews;
+    r->alloc_bytes=storage ? storage.allocatedSize : image.allocatedSize;
     _textureBytes+=r->alloc_bytes;
     return YES;
 }
@@ -2320,10 +2323,11 @@ static inline void g3InvalidateSpan(G3Span *span,G3ColorInvalidation why,uint64_
         printf("Metal 4 feedback snapshots cumulative: reuse=%u allocations=%u\n",_feedbackHits,_feedbackAllocations);
     }
     char textures[256];
-    snprintf(textures,sizeof(textures),"Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached",
-        _frames,atomic_exchange(&_hits,0)/60.,atomic_exchange(&_misses,0)/60.,
+    snprintf(textures,sizeof(textures),"Metal 4 sampled textures at %u: %.1f hits, %.1f uploads (%.2f MiB), %.1f stale, %.1f untracked, %.1f evictions per output, %.1f MiB cached, %.1f misses, %.1f transfer views",
+        _frames,atomic_exchange(&_hits,0)/60.,atomic_exchange(&_uploadCount,0)/60.,
         atomic_exchange(&_uploads,0)/(60.*1048576.),atomic_exchange(&_stale,0)/60.,
-        atomic_exchange(&_untracked,0)/60.,atomic_exchange(&_evicted,0)/60.,_textureBytes/1048576.);
+        atomic_exchange(&_untracked,0)/60.,atomic_exchange(&_evicted,0)/60.,_textureBytes/1048576.,
+        atomic_exchange(&_misses,0)/60.,atomic_exchange(&_transferViews,0)/60.);
     g3ReplaySummary(textures);
     char line[1024];
     size_t n=snprintf(line,sizeof(line),

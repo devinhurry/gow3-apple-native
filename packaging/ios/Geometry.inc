@@ -545,7 +545,8 @@ typedef enum { G3GradeOff, G3GradeCandidate, G3GradeMapped, G3GradeCopy, G3Grade
             G3_GRAPH(g3GraphImage(stageMask==MTLRenderStageVertex ? "vs" : "ps",(unsigned)index,texture));
             if (g3TableImage(table,index,texture.gpuResourceID,NO,texture)) {
                 [objects addObject:texture];
-                [set addAllocation:texture.parentTexture ?: texture];
+                id<MTLTexture> root=texture.parentTexture ?: texture;
+                [set addAllocation:root.buffer ?: (id<MTLAllocation>)root];
             }
             continue;
         }

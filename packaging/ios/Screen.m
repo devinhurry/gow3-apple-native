@@ -80,6 +80,7 @@ G3PlayQuality g3ActiveQuality;
 #include "GnmLabels.h"
 #include "TileLayout.h"
 #include "TransferPlane.h"
+#include "TransferSample.h"
 #include <stdatomic.h>
 #if TARGET_OS_OSX
 #include <sys/event.h>
@@ -428,6 +429,7 @@ static NSData *g3TransferOffsets(G3TransferMap *cache,unsigned mode,unsigned w,u
 #endif
     NSMutableData *_materialScratch, *_transferScratch;
     G3TransferMap _transferMaps[2];
+    G3TransferSample _transferSample;
     G3TransferPlane _transferPlane;
     unsigned _planeTransfers, _planeMatches;
     id<MTLBuffer> _transferBuffers[2];
@@ -1641,6 +1643,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
     if ((*storage).length<bytes) {
         NSUInteger capacity=65536;
         while (capacity<bytes) capacity*=2;
+        if (desc.pixelFormat==MTLPixelFormatRGBA8Uint) capacity=bytes;
         *storage=[device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
         if (!(*storage).contents) return nil;
     }
@@ -1651,6 +1654,7 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
 // texel per invocation. Keep the original coordinates, dimensions and CS.
 // Transfer only that rectangle, preserving guest writes to all other bytes.
 - (BOOL)transfer:(const G3Draw *)draw error:(NSError **)error {
+    _transferSample=(G3TransferSample){0};
     uint64_t start=_traceFetch ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
     const uint32_t *src=draw->flat+4, *dst=draw->flat+16;
     const uint32_t *params=draw->flat+24;
@@ -1901,9 +1905,19 @@ static id<MTLTexture> g3TransferView(id<MTLDevice> device,MTLTextureDescriptor *
         result=pixels.bytes;
     }
     const size_t pixelCount=(size_t)width*height;
+    const uint64_t writeEpoch=resultPitch ? runtime_memory_metal_generation() : 0;
     if (unchanged || (map && texel==4 && runtime_memory_write_pixels32(draw->address,map,width,height,
                                                                        result,resultPitch ?: row,&base))) {
         [_replay wrotePixels32:map count:pixelCount physicalBase:base];
+        // Result is the actual completed CS output, including its wide
+        // row pitch. Only an origin-aligned copy covering the full height
+        // can supply the entire visible image of a later narrow view.
+        if (resultPitch && map && texel==4 && dst[3]>>28==9 && ((dst[3]>>20)&31)==14 &&
+            !params[0] && !params[1] && height==g3_padded_extent(((dst[2]>>14)&16383)+1,dst[3]) &&
+            resultPitch==4u*g3_padded_extent(((dst[4]>>13)&16383)+1,dst[3])) {
+            _transferSample=(G3TransferSample){draw->address,writeEpoch,
+                                             width,height,(unsigned)(resultPitch/4),offsets};
+        }
         if (_traceFetch) ++_pinnedTransfers;
     } else {
         // The fragmented/traced writer accepts packed input only.

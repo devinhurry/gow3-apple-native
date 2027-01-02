@@ -16,6 +16,7 @@
 #import "Texture.h"
 #import "SceneTexture.h"
 #import "TileLayout.h"
+#import "TransferSample.h"
 #include <string.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x); return 1; } } while (0)
@@ -38,6 +39,14 @@ int runtime_memory_metal_window(uintptr_t address,uint64_t size,uint64_t *out,ui
     return 3;
 }
 uint64_t runtime_memory_metal_generation(void) { return generation; }
+int runtime_memory_metal_matches_pixels32(uintptr_t address,size_t span,const uint32_t *map,
+                                          unsigned w,unsigned h,const uint8_t *pixels,size_t pitch) {
+    if (!guestMapped || address!=GuestAddress || span>GuestBytes) return 0;
+    const uint8_t *data=physical==0x1000 ? guestA : guestB;
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
+        if (map[y*w+x]>span-4 || memcmp(data+map[y*w+x],pixels+y*pitch+x*4,4)) return 0;
+    return 1;
+}
 void gow3_ios_post_stop(const char *reason) { fprintf(stderr,"Unexpected replay stop: %s\n",reason); }
 unsigned gow3_ios_slot(uintptr_t address) { (void)address; return 16; }
 static BOOL g3Read(uintptr_t address,void *out,size_t size) {
@@ -80,6 +89,8 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
     G3Pass *_pass;
     BOOL _ps4DetileGPU, _ps4DetileStats;
     NSMutableData *_materialScratch;
+    G3TransferSample _transferSample;
+    id<MTLBuffer> _transferBuffers[2];
     G3MetalReplay *_replay;
     nvn_hmap _materialKeys, _samplerStates;
     G3SurfaceMap _surfaceMap;
@@ -147,6 +158,11 @@ static id<MTLTexture> g3BGR(id<MTLTexture> texture,MTLPixelFormat format) { (voi
 - (uint32_t)samplerCount { return _samplerStates.n; }
 - (NSUInteger)scratchBytes { return _materialScratch.length; }
 - (void)installProbe:(AllocationProbe *)probe { _device=(id<MTLDevice>)probe; }
+- (void)completeTransfer:(G3TransferSample)sample buffer:(id<MTLBuffer>)buffer {
+    _transferSample=sample;
+    _transferBuffers[1]=buffer;
+}
+- (BOOL)canReuseBuffer { return _transferBuffers[1]!=nil; }
 // The fixture exercises the CPU uploader. Fail if a GPU upload slips in.
 - (unsigned)g3UploadMaterial:(id<MTLTexture>)image address:(uintptr_t)address
     size:(NSUInteger)size width:(unsigned)w height:(unsigned)h tiles:(unsigned)tiles {
@@ -258,6 +274,53 @@ static int checkTiledRefresh(id<MTLDevice> device) {
     remapAt=0;
     CHECK(remapped && remapped!=changed);
     physical=0x1000; generation+=2;
+    CHECK([screen.replay submit:YES error:&error]);
+    return 0;
+}
+
+static int checkTransferView(id<MTLDevice> device) {
+    MaterialScreen *screen=[[MaterialScreen alloc] initWithDevice:device];
+    NSError *error=nil;
+    CHECK([screen.replay begin:&error]);
+    enum { W=1564,H=720,P=1664 };
+    uint32_t t[8]; fillDescriptor(t,10,14);
+    t[2]=(W-1)|((H-1)<<14);
+    t[3]=0x94e00f2e;
+    t[4]=(P-1)<<13;
+    unsigned row,size;
+    CHECK(g3_tile_layout(14,W,H,P,32,&row,&size) && row==P*4 && size<=GuestBytes);
+    NSMutableData *offsets=[NSMutableData dataWithLength:W*H*4];
+    CHECK(g3_tile_offsets(14,P,H,P,32,0,0,W,H,offsets.mutableBytes));
+    id<MTLBuffer> buffer=[device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    uint8_t *src=buffer.contents;
+    for (unsigned i=0;i<size;i++) src[i]=(uint8_t)(i*37+(i>>9)+i/127);
+    CHECK(g3_tile_copy(14,W,H,P,32,src,guestA,size,1));
+    G3TransferSample sample={GuestAddress,generation,W,H,P,offsets};
+    [screen completeTransfer:sample buffer:buffer];
+    id<MTLTexture> first=[screen material:t];
+    CHECK(first && first.buffer==buffer && ![screen canReuseBuffer] && [screen material:t]==first);
+    CHECK(first.width==W && first.height==H && first.swizzle.red==MTLTextureSwizzleBlue);
+    // Simulate the next transfer. The old image must remain immutable,
+    // even if an alias modifies the new guest image before binding.
+    id<MTLBuffer> next=[device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    memset(next.contents,73,size);
+    CHECK(g3_tile_copy(14,W,H,P,32,next.contents,guestA,size,1));
+    [screen.replay wrote:GuestAddress bytes:size];
+    [screen completeTransfer:sample buffer:next];
+    guestA[((const unsigned *)offsets.bytes)[W*H-1]+3]^=1;
+    id<MTLTexture> second=[screen material:t];
+    CHECK(second && !second.buffer && [screen canReuseBuffer]);
+    uint8_t pixel[4];
+    MTLRegion edge=MTLRegionMake2D(W-1,H-1,1,1);
+    [second getBytes:pixel bytesPerRow:4 fromRegion:edge mipmapLevel:0];
+    CHECK(pixel[3]==(73^1));
+    [first getBytes:pixel bytesPerRow:4 fromRegion:edge mipmapLevel:0];
+    CHECK(!memcmp(pixel,src+(H-1)*row+(W-1)*4,4));
+    CHECK(g3_tile_copy(14,W,H,P,32,next.contents,guestA,size,1));
+    [screen.replay wrote:GuestAddress bytes:size];
+    generation+=2;
+    id<MTLTexture> third=[screen material:t];
+    CHECK(third && !third.buffer && [screen canReuseBuffer]);
     CHECK([screen.replay submit:YES error:&error]);
     return 0;
 }
@@ -704,6 +767,7 @@ int main(void) {
                 fprintf(stderr,"Metal 4 device unavailable\n"); return 77;
             }
             CHECK(checkTiledRefresh(device)==0);
+            CHECK(checkTransferView(device)==0);
             CHECK(checkMaterialArray(device)==0);
             CHECK(checkCubeMips(device)==0);
             CHECK(checkThinLayout(device)==0);

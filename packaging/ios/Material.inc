@@ -270,6 +270,15 @@ static MTLTextureSwizzleChannels g3MaterialChannels(uint32_t word) {
     desc.storageMode=MTLStorageModeShared;
     desc.usage=MTLTextureUsageShaderRead;
     desc.swizzle=g3MaterialChannels(t[3]);
+    if (tiledColor && !surface && !multisample && !srgb && _transferSample.address==address) {
+        unsigned row,size;
+        unsigned storagePitch=g3_padded_extent(pitch,t[3]);
+        if (g3_padded_extent(h,t[3])==h && g3_tile_layout(tile,w,h,storagePitch,32,&row,&size)) {
+            image=g3TransferSampleView(&_transferSample,&_transferBuffers[1],desc,address,readEpoch,storagePitch,size);
+            if (image && [_replay cacheSampled:image key:key address:address bytes:size generation:readEpoch])
+                return image;
+        }
+    }
     image=[_device newTextureWithDescriptor:desc];
     if (!image) {
         // Reuse a retired BC allocation in place if possible. Releasing

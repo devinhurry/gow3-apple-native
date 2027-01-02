@@ -6,6 +6,24 @@ import re
 # also has byte/half aliases, in which case leave that entire argument alone.
 _LIGHT = b"ssbo_3"
 _PARAM = re.compile(rb"const device (_[0-9]+)& ssbo_([23]) \[\[buffer\(\2\)\]\]")
+_FALLOFF = re.compile(
+    rb"^(            float (_\d+) = ([1-9]\.\d+) \* fast::clamp\([^;\n]+, 0\.0, 1\.0\);\n"
+    rb"            uint (_\d+) = as_type<uint>\(\2\);\n)"
+    rb"            float (_\d+) = (1\.0 \+ cos\(6\.283185482025146484375 \* "
+    rb"as_type<float>\(\(2147483648u & \4\) \| as_type<uint>\(fract\(abs\(\(\(\4 & "
+    rb"2147483647u\) == 0u\) \? 0\.0 : \(0\.15915493667125701904296875 \* \2\)\)\)\)\)\));", re.M)
+
+
+def _constant_endpoint(match):
+    # Substitute the exact positive clamp endpoint in BOTH the floating
+    # argument and its bit representation. Keep the original phase wrap
+    # and cos, including for coefficients whose endpoint is not zero.
+    prefix, angle, limit, bits, term, expression = match.groups()
+    endpoint = re.sub(rb"\b" + bits + rb"\b", b"as_type<uint>(" + limit + b")", expression)
+    endpoint = re.sub(rb"\b" + angle + rb"\b", limit, endpoint)
+    return (prefix + b"            float " + term + b";\n"
+            b"            if (" + angle + b" == " + limit + b") { " + term + b" = " + endpoint + b"; }\n"
+            b"            else { " + term + b" = " + expression + b"; }\n")
 
 
 def uniform_lights(msl):
@@ -26,7 +44,14 @@ def uniform_lights(msl):
     for m in bindings:
         if b"struct " + m[1] + b"\n{\n    uint data[1];\n};" not in prefix:
             return msl
-    return _PARAM.sub(rb"constant \1& ssbo_\2 [[buffer(\2)]]", prefix) + msl[len(prefix):]
+    params = _PARAM.sub(rb"constant \1& ssbo_\2 [[buffer(\2)]]", prefix)
+    tuned = []
+    for loop in loops:
+        result, count = _FALLOFF.subn(_constant_endpoint, loop)
+        if count != 1 or result == loop:
+            return params + msl[len(prefix):]
+        tuned.append(b"    for (;;)\n" + result)
+    return params + b"".join(tuned)
 
 
 # SHA-256 of the full prebake index in the original cecd1c release. It

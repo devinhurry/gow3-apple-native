@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(IOS))
 from bone_msl import bone_kernel, light_kernel, light_range_kernel
 import shader_tuning
+import vertex_lighting
 import supplement  # noqa: E402
 
 
@@ -135,6 +136,27 @@ kernel void g3_test_math(const device uint4* input [[buffer(0)]],
                 original = source.replace("3.1415925", scale)
                 optimized = shader_tuning.specialize_saturated_light(original)
                 self.compare_libraries(original.encode(), optimized.encode(), "falloff")
+
+    def test_vertex_falloff_endpoint(self):
+        source = b"""#include <metal_stdlib>
+using namespace metal;
+kernel void g3_test_math(const device uint4* input [[buffer(0)]],
+                         device uint4* output [[buffer(1)]],
+                         uint i [[thread_position_in_grid]]) {
+    float x = (i & 1u) ? as_type<float>(input[i].x) : as_type<float>(0x3f7f0000u + (i >> 1));
+            float _1 = 3.141592502593994140625 * fast::clamp(x, 0.0, 1.0);
+            uint _10 = as_type<uint>(_1);
+            float _2 = 1.0 + cos(6.283185482025146484375 * as_type<float>((2147483648u & _10) | as_type<uint>(fract(abs(((_10 & 2147483647u) == 0u) ? 0.0 : (0.15915493667125701904296875 * _1))))));
+    output[i] = uint4(as_type<uint>(_1), as_type<uint>(_2),
+                      as_type<uint>(fma(_2, _2, x)), uint(x >= 1.0));
+}
+"""
+        for scale in (b"3.141592502593994140625", b"2.75"):
+            with self.subTest(scale=scale):
+                original = source.replace(b"3.141592502593994140625", scale)
+                optimized = vertex_lighting._FALLOFF.sub(vertex_lighting._constant_endpoint, original)
+                self.assertNotEqual(original, optimized)
+                self.compare_libraries(original, optimized, "falloff")
 
     def test_local_compute_shader(self):
         path = os.environ.get("G3_SHADER_MATH_REAL_MSL")

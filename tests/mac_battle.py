@@ -90,7 +90,7 @@ SCANOUT_LINE = re.compile(r"^Metal 4 scanout at (\d+): (.*)$")
 SCANOUT_BLOCK = re.compile(r"60 samples, (\d+\.\d+) ms queued, (\d+\.\d+) ms GPU, (\d+\.\d+) ms wakeup, (\d+) independent")
 WAIT_ITEM = re.compile(r"([A-Za-z_][\w-]*)=(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)$")
 CPU = re.compile(r"^GNM worker CPU ([\d.]+) ms/job over last 60 submissions")
-TEXTURES = re.compile(r"^Metal 4 sampled textures at (\d+): ([\d.]+) hits, ([\d.]+) uploads \(([\d.]+) MiB\), ([\d.]+) stale, ([\d.]+) untracked, ([\d.]+) evictions per output, ([\d.]+) MiB cached")
+TEXTURES = re.compile(r"^Metal 4 sampled textures at (\d+): ([\d.]+) hits, ([\d.]+) uploads \(([\d.]+) MiB\), ([\d.]+) stale, ([\d.]+) untracked, ([\d.]+) evictions per output, ([\d.]+) MiB cached(?:, ([\d.]+) misses, ([\d.]+) transfer views)?")
 RESULT = re.compile(r"^Mobile result=(\d+).*?pending=(.*?) error=(.*)$")
 FAIL = re.compile(r"GNM worker stopped:|Metal 4 .*failed:|System dialog needs interaction:|GNM geometry check|\bFATAL\b", re.I)
 
@@ -603,7 +603,7 @@ def summarize(lines, anchor=None):
             geometry_frames.append(profile_frame)
         m = TEXTURES.search(line)
         if m and int(m.group(1)) - 59 >= start and int(m.group(1)) <= end:
-            textures.append(tuple(map(float, m.groups()[1:])))
+            textures.append(tuple(map(float, m.groups()[1:8])) + (float(m[9] or m[3]), float(m[10] or 0)))
             texture_frames.append(int(m.group(1)))
         m = WAIT_LINE.search(line)
         if m and int(m.group(1)) in expected:
@@ -634,9 +634,10 @@ def summarize(lines, anchor=None):
     texture = None
     if textures:
         hits = sum(x[0] for x in textures)
-        misses = sum(x[1] for x in textures)  # log labels _misses as "uploads"
+        misses = sum(x[7] for x in textures)  # Older logs counted every miss as an upload.
         texture = {"hits_per_output": mean(x[0] for x in textures),
-                   "misses_per_output": mean(x[1] for x in textures),
+                   "misses_per_output": mean(x[7] for x in textures),
+                   "transfer_views_per_output": mean(x[8] for x in textures),
                    "hit_fraction": round(hits / (hits + misses), 4) if hits + misses else None,
                    "uploaded_mib_per_output": mean(x[2] for x in textures),
                    "stale_per_output": mean(x[3] for x in textures),

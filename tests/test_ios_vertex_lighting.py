@@ -26,6 +26,27 @@ def sample():
 
 
 class VertexLighting(unittest.TestCase):
+    def test_falloff_requires_all_five_matching_phases(self):
+        phase = (b'            float _1 = 2.75 * fast::clamp(x, 0.0, 1.0);\n'
+                 b'            uint _10 = as_type<uint>(_1);\n'
+                 b'            float _2 = 1.0 + cos(6.283185482025146484375 * as_type<float>(('
+                 b'2147483648u & _10) | as_type<uint>(fract(abs(((_10 & 2147483647u) == 0u) '
+                 b'? 0.0 : (0.15915493667125701904296875 * _1))))));\n')
+        source = sample().replace(b'    }\n', phase + b'    }\n')
+        tuned = uniform_lights(source)
+        self.assertEqual(tuned.count(b'if (_1 == 2.75)'), 5)
+        self.assertEqual(tuned.count(b'as_type<uint>(2.75)'), 10)
+        self.assertEqual(tuned.count(b'0.15915493667125701904296875 * 2.75'), 5)
+        self.assertEqual(tuned.count(b'else { _2 = 1.0 + cos('), 5)
+        self.assertEqual(uniform_lights(tuned), tuned)
+        for malformed in (b'', phase * 2, phase.replace(b'& _10', b'& _11'),
+                          phase.replace(b' * _1)', b' * _10)'), phase.replace(b'2.75', b'0.0')):
+            # Preserve the pre-existing constant-buffer pass independently.
+            original = source.replace(phase, malformed, 1)
+            result = uniform_lights(original)
+            self.assertIn(b'constant _7& ssbo_3', result)
+            self.assertEqual(result[result.index(b'    for'):], original[original.index(b'    for'):])
+
     def test_refresh_preserves_all_specializations_and_routes(self):
         vertex = dict(stage="vertex", library="old", gcn="program", ids=["v", "alias"])
         fragment = dict(stage="fragment", library="ps", gcn="other", ids=["f"])
