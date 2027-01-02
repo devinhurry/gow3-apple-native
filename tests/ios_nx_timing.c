@@ -29,7 +29,10 @@ int main(int argc,char **argv) {
         t+=f<=300 ? 20000000 : f<=600 ? 100000000 : 16000000;
         g3NxFrame(t,f,f>600 ? 2:1,f>300 ? 2:1);
     }
-    g3NxPresentGPU(NAN); g3NxPresentGPU(0); g3NxPresentGPU(-1);
-    for (int i=0;i<600;i++) g3NxPresentGPU(0.002);
+    g3NxPresentGPU(NAN,true); g3NxPresentGPU(0,false); g3NxPresentGPU(-1,true);
+    for (int i=0;i<600;i++) {
+        g3NxPresentGPU(0.002,false);
+        g3NxPresentGPU(0.005,true);
+    }
     return 0;
 }

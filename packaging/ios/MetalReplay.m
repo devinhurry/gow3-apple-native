@@ -96,6 +96,8 @@ enum { G3QueryBatchMax=64 };
 @implementation G3QueryBatch
 @end
 
+enum { G3StageSamples = 16, G3StageWords = 4 };
+
 // Like nxnative's submission ring, each slot owns the allocator, argument
 // storage and deferred CPU effects until the queue reports completion.
 @interface G3Flight : NSObject {
@@ -108,6 +110,9 @@ enum { G3QueryBatchMax=64 };
     G3VisibilitySpans querySpans;
     G3QueryBatch *pendingQueries;
     G3MeshQueries *mesh;
+    id<MTL4CounterHeap> stageHeap;
+    uint64_t stageJob, stageIndices;
+    unsigned stageCount, stageDraws, stageIndirect, stageDropped;
     id<MTLTexture> feedback;
     uint64_t feedbackSize;
     G3Span writes[32];
@@ -525,10 +530,73 @@ enum { G3ExposureCopies=2 };
     if (_profile) _wait+=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
     return ok;
 }
+// Sample a whole job across segment cuts. Encoder timestamps are recorded
+// through the same proxy as draws. Resolve only at normal fence retirement.
+- (BOOL)beginStageSample:(id<MTL4RenderCommandEncoder>)encoder pass:(MTL4RenderPassDescriptor *)pass {
+    uint64_t job=_allocatorFrame+1;
+    if (!_profile || job%30 || g3ProfileDevice || !_active) return NO;
+    id<MTLTexture> color=pass.colorAttachments[0].texture;
+    if (color.pixelFormat!=MTLPixelFormatBGRA8Unorm_sRGB || color.height<480 ||
+        !pass.depthAttachment.texture || pass.colorAttachments[1].texture) return NO;
+    G3Flight *f=_active;
+    if (f->stageCount==G3StageSamples) { ++f->stageDropped; return NO; }
+    if (!f->stageHeap) {
+        MTL4CounterHeapDescriptor *desc=[MTL4CounterHeapDescriptor new];
+        desc.type=MTL4CounterHeapTypeTimestamp;
+        desc.count=G3StageSamples*G3StageWords;
+        f->stageHeap=[_device newCounterHeapWithDescriptor:desc error:nil];
+        if (!f->stageHeap) return NO;
+    }
+    f->stageJob=job;
+    NSUInteger i=f->stageCount*G3StageWords;
+    [encoder writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed
+        afterStage:MTLRenderStageVertex intoHeap:f->stageHeap atIndex:i];
+    [encoder writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed
+        afterStage:MTLRenderStageFragment intoHeap:f->stageHeap atIndex:i+1];
+    return YES;
+}
+- (void)endStageSample:(id<MTL4RenderCommandEncoder>)encoder draws:(unsigned)draws
+               indices:(uint64_t)indices indirect:(unsigned)indirect {
+    G3Flight *f=_active;
+    NSUInteger i=f->stageCount*G3StageWords;
+    [encoder writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed
+        afterStage:MTLRenderStageVertex intoHeap:f->stageHeap atIndex:i+2];
+    [encoder writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed
+        afterStage:MTLRenderStageFragment intoHeap:f->stageHeap atIndex:i+3];
+    f->stageDraws+=draws;
+    f->stageIndices+=indices;
+    f->stageIndirect+=indirect;
+    ++f->stageCount;
+}
+- (void)resolveStageSample:(G3Flight *)f {
+    NSRange range=NSMakeRange(0,f->stageCount*G3StageWords);
+    NSData *data=[f->stageHeap resolveCounterRange:range];
+    double hz=[_device queryTimestampFrequency];
+    double vertex=0,fragment=0;
+    unsigned valid=0;
+    if (hz>0 && data.length==range.length*sizeof(uint64_t)) {
+        const uint64_t *t=data.bytes;
+        for (unsigned n=0;n<f->stageCount;++n,t+=G3StageWords) {
+            if (!t[0] || !t[1] || t[2]<t[0] || t[3]<t[1]) continue;
+            vertex+=(t[2]-t[0])*1000./hz;
+            fragment+=(t[3]-t[1])*1000./hz;
+            ++valid;
+        }
+    }
+    char line[288];
+    snprintf(line,sizeof line,"Metal 4 scene stages job=%llu fence=%llu passes=%u valid=%u dropped=%u draws=%u requested_indices=%llu indirect=%u vertex_ms=%.3f fragment_ms=%.3f",
+        f->stageJob,f.fence,f->stageCount,valid,f->stageDropped,f->stageDraws,
+        f->stageIndices,f->stageIndirect,vertex,fragment);
+    g3ReplaySummary(line);
+    [f->stageHeap invalidateCounterRange:range];
+    f->stageCount=f->stageDraws=f->stageIndirect=f->stageDropped=0;
+    f->stageIndices=0;
+}
 - (BOOL)retire:(NSError **)error {
     G3Flight *f=_slots[_retired%_flightCapacity];
     if (_profile && _timeline.done<f.fence) ++_waitSlot;
     if (f.fence!=_retired+1 || ![self waitFor:f.fence error:error]) return NO;
+    if (f->stageCount) [self resolveStageSample:f];
     // Payload retirement already completed before the published done value.
     // A later submission can share this allocator. Only the allocator
     // selector may reset it after the *last* borrower has completed.

@@ -744,6 +744,8 @@ static BOOL g3LandParticleDepth(G3Pass *batch,id<MTLTexture> first,id<MTLTexture
                  fprintf(g3GraphFile,"visibility %u %u %u\n",g3GraphBuffer(batch.visibility),
                          batch->visibilityStart,batch->visibilityUsed));
     G3_GRAPH(fprintf(g3GraphFile,"break %u %d\n",reason,batch->discardDepth));
+    if (batch->sampleStages)
+        [_replay endStageSample:batch.encoder draws:totalDraws indices:batch->sampleIndices indirect:batch->sampleIndirect];
     g3ProfileEnd(batch.encoder,totalDraws,'R');
     [batch.encoder endEncoding];
 #if defined(G3_HOST_EOP_PROBE)
@@ -2314,6 +2316,7 @@ retryPipeline:
         id<MTL4RenderCommandEncoder> encoder=[commands renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return g3DrawError(draw,G3IxRenderEncoder,__LINE__);
         g3OrderDraw(encoder,YES);
+        if (_traceFetch) batch->sampleStages=[_replay beginStageSample:encoder pass:pass];
         g3ProfileStart(encoder,'R',pass);
         g3ProfileProgram(encoder,"first-ps",draw->ps,draw->width,draw->height,1);
         [encoder setArgumentTable:v atStages:MTLRenderStageVertex];
@@ -2457,6 +2460,10 @@ retryPipeline:
                      (unsigned long long)draw->vs,(unsigned long long)draw->ps,
                      (unsigned)draw->index_count,(unsigned)draw->instances,
                      (unsigned)draw->samples_passed,(unsigned)draw->gpu_predicate));
+    if (__builtin_expect(batch->sampleStages,0)) {
+        batch->sampleIndices+=(uint64_t)draw->index_count*draw->instances;
+        batch->sampleIndirect+=!!draw->gpu_predicate;
+    }
     batch.draws++;
 #if G3_AIR_GLYPH_ROI
     if (batch.airGlyphNaturalPass) {

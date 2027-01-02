@@ -27,13 +27,13 @@ static int dcmp(const void *a, const void *b) {
 
 _Atomic(uint64_t) g3NxTotals[NxCount];
 
-// Use the nxnative 600-pulse sampler. GOW3 has a single Metal view path.
+// Keep separate samples for commits that actually encoded a spatial scaler.
 #include "third_party/nxnative/dm/gfx/nvn/present_gpu_note.inc"
 // nxnative serializes writers with its present-queue mutex. G3 uses a
 // dedicated feedback-only lock; guest and UI threads never take it.
-void g3NxPresentGPU(double seconds) {
+void g3NxPresentGPU(double seconds,bool spatial) {
     static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&mutex); present_gpu_note(seconds,0); pthread_mutex_unlock(&mutex);
+    pthread_mutex_lock(&mutex); present_gpu_note(seconds,spatial); pthread_mutex_unlock(&mutex);
 }
 static pthread_mutex_t waitGuard=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t waitCount,waitElapsed;

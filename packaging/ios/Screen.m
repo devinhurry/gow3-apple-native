@@ -4567,13 +4567,17 @@ static int airWideDrawOnly(void *context,unsigned slot,const G3Draw *draw) {
 #endif
 #if G3_NX_AGGREGATES
     BOOL gamePresent=drawable!=nil && self.showVideo;
+    BOOL spatialPresent=NO;
+#if G3_PLAY_ASPECT
+    spatialPresent=fx!=nil;
+#endif
 #endif
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         (void)inFlight;
         if (retire) retire(); // even if a scene transition suppresses the app completion below
 #if G3_NX_AGGREGATES
         if (gamePresent && !feedback.error && feedback.GPUStartTime>0)
-            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime);
+            g3NxPresentGPU(feedback.GPUEndTime-feedback.GPUStartTime,spatialPresent);
 #endif
 #if TARGET_OS_IOS
         // A rejected *presentation-only* blit can be discarded across a

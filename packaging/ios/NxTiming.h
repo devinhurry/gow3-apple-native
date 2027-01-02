@@ -16,7 +16,7 @@ extern _Atomic(uint64_t) g3NxTotals[NxCount];
 static inline void g3NxAdd(G3NxMetric metric,uint64_t by) {
     atomic_fetch_add_explicit(&g3NxTotals[metric],by,memory_order_relaxed);
 }
-void g3NxPresentGPU(double seconds);
+void g3NxPresentGPU(double seconds,bool spatial);
 void g3NxResultWait(uint64_t elapsed);
 void g3NxFrame(uint64_t acceptedNs,uint64_t frame,uint64_t generation,unsigned hold);
 #endif

@@ -33,6 +33,9 @@ __attribute__((objc_direct_members))
     G3Range predicateArgs;
     uintptr_t colorAddress, secondAddress, depthAddress;
     BOOL skipSplit,deferredCut,shadowDepth;
+    BOOL sampleStages;
+    unsigned sampleIndirect;
+    uint64_t sampleIndices;
     BOOL motionPrefix; // draws counts indexed work only, for split scheduling
     BOOL particlePrefix,particleDual,depthPrefix;
     BOOL overlayPair,overlaySingle;

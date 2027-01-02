@@ -45,6 +45,9 @@ typedef BOOL (^G3LabelAction)(uint64_t *physical);
 #endif
 // Before begin, only on the main serial PM4 producer.
 - (BOOL)enableRecording;
+- (BOOL)beginStageSample:(id<MTL4RenderCommandEncoder>)encoder pass:(MTL4RenderPassDescriptor *)pass;
+- (void)endStageSample:(id<MTL4RenderCommandEncoder>)encoder draws:(unsigned)draws
+               indices:(uint64_t)indices indirect:(unsigned)indirect;
 @property(nonatomic,readonly) id<MTL4CommandBuffer> commands;
 @property(nonatomic,readonly) id<MTLResidencySet> residency;
 @property(nonatomic,readonly) id<MTL4ArgumentTable> vertex, fragment;

@@ -594,6 +594,8 @@ iPhone 在「设置 → 画面特效」的开关下方选择，立即生效。�
 - 在错误弹窗或启动页点「导出日志」，通过系统分享面板分享本次 `log.txt` 的副本或存储到「文件」。分享结束或取消后只删除临时副本。错误弹窗里的「复制错误」仍只复制错误摘要。
 - `preplay-performance-diagnostics` 确认本次生效，`GNM worker CPU ... worker wall ...` 分开报告线程 CPU 时间与经过时间。
 - `Metal 4 policy` 每 60 次输出记录当前提交槽位上限、长通道拆分阈值、提前提交阈值和编码线程每批命令上限。`Metal 4 uniform snapshots` 每 60 个 GNM 作业记录常量复用开关、命中次数和节省的临时缓冲大小。两组数据的统计区间可能不同。
+- `Metal 4 scene stages` 每 30 个 GNM 作业抽样一次，按 `job` 和提交围栏 `fence` 记录单个 BGRA8 sRGB 颜色附件、带深度且高度至少 480 的几何通道。每个围栏最多 16 个通道。在已有围栏完成后取回时间戳，不额外等待。Mac 独立 GPU 分析器开启时不重复采样。只比较 `valid=passes` 且 `dropped=0` 的样本。同一作业有多个围栏时按阶段分别求和。`vertex_ms` 与 `fragment_ms` 可能重叠，不能相加推算帧时间。`requested_indices` 统计请求的索引或顶点数乘实例数，包含 `indirect` 中可能被可见性判定取消的绘制。
+- `present command buffer GPU time` 按本次提交是否实际编码了 MetalFX 空间缩放分别累计，每类满 600 次报告。该值包括最终显示通道，不能单独作为缩放器耗时。
 - `Metal 4 GPU spans` 合并本组收到的游戏队列 GPU 执行区间。每次输出平均覆盖 `covered_ms` 毫秒，区间之间平均空档合计 `gap_ms` 毫秒，其中紧跟查询提交的部分为 `after_query_ms`。整组最长空档为 `max_gap_ms` 毫秒。无有效区间、时间戳异常或区间表溢出时省略这四项。显示队列可以利用这些空档。各类提交按结束原因分组，`query` 可能包含此前的几百次绘制。
 - 同一行的 `producer_ms`、`recorder_ms`、`precommit_ms`、`queued_ms` 和 `unknown_ms` 合计为 `gap_ms`，只统计上一段 GPU 工作结束到下一段开始之间的部分。分界点依次为生产者准备提交、编码完成、调用 Metal 提交。提交调用本身计入排队。紧跟游戏输出写入的空档另记为 `after_present_ms`，它也会出现在上述各项中。
 - Mac 和 iPhone 的 `Metal 4 producer` 对应同组的 `producer_ms`。从上段 GPU 工作结束开始，按下一批工作所属的 GNM 作业划分。进入提交前为 `before_submit_ms`，检查并等待前一帧边界为 `boundary_ms`，验证和复制命令至入队前为 `snapshot_ms`，入队到工作线程接手为 `dispatch_ms`。线程接手后，末尾等待翻页字的时间记为 `flip_wait_ms`，其余经过时间记为 `pm4_ms`（含调度和其他等待）。缺少作业时间戳或顺序异常的部分记为 `untracked_ms`。这七项加起来约等于 `producer_ms`。
